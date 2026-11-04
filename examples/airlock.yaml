@@ -1,0 +1,9 @@
+# airlock configuration.
+#
+# Each upstream is an MCP server that airlock launches as a subprocess and talks to over stdio.
+# Its tools are exposed to the agent as <id>__<tool>, e.g. brokerage__transfer.
+# Relative paths resolve against the directory airlock is started from (the repository root here).
+upstreams:
+  - id: brokerage
+    command: java
+    args: ["-jar", "airlock-mock-brokerage/target/airlock-mock-brokerage.jar"]
