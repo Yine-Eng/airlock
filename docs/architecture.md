@@ -71,3 +71,14 @@ Verified against MCP Java SDK 2.1.0:
 - **The server face validates input against the advertised schema by default.** airlock disables
   this (`validateToolInputs(false)`) so M0 forwards arguments untouched; upstream servers still
   validate their own input.
+
+## Known limitations
+
+- **The tool list is read once, at startup.** airlock lists each upstream's tools when it starts
+  and never again: it advertises `listChanged: false` and does not act on change notifications
+  from upstreams. A tool an upstream adds later is not exposed until airlock restarts, and a tool it
+  removes is still advertised and fails upstream when called. A tool that keeps its name but
+  changes its description, schema or behavior is still forwarded, so a policy written against the
+  startup definition ends up applying to something else (a "rug pull"). M1 decides how to handle
+  this: for example, pin each tool's definition at startup and refuse calls to a tool whose
+  definition has changed, or stop when an upstream's tool list changes.
