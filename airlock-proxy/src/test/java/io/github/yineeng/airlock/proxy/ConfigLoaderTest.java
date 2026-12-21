@@ -14,9 +14,16 @@ class ConfigLoaderTest {
     @TempDir
     Path dir;
 
+    /** Writes a config with a valid policy line, so each test only varies what it is about. */
     private Path write(String yaml) throws IOException {
+        return writeRaw("policy: policy.yaml\n" + yaml);
+    }
+
+    private Path writeRaw(String yaml) throws IOException {
         return Files.writeString(dir.resolve("airlock.yaml"), yaml);
     }
+
+    private static final String ONE_UPSTREAM = "upstreams:\n  - id: brokerage\n    command: java\n";
 
     @Test
     void loadsUpstreams() throws IOException {
@@ -108,5 +115,56 @@ class ConfigLoaderTest {
 
         Path empty = write("upstreams: []\n");
         assertThatThrownBy(() -> ConfigLoader.load(empty)).hasMessageContaining("at least one upstream");
+    }
+
+    @Test
+    void resolvesARelativePolicyPathAgainstTheConfigDirectoryNotTheWorkingDirectory() throws IOException {
+        Path sub = Files.createDirectories(dir.resolve("deploy"));
+        Path config = Files.writeString(sub.resolve("airlock.yaml"), "policy: rules/policy.yaml\n" + ONE_UPSTREAM);
+
+        AirlockConfig loaded = ConfigLoader.load(config);
+
+        // Tests run from the module directory, so a working-directory resolution would differ.
+        assertThat(loaded.policyFile()).isEqualTo(sub.resolve("rules/policy.yaml").toAbsolutePath());
+        assertThat(loaded.policyFile()).isNotEqualTo(Path.of("rules/policy.yaml").toAbsolutePath());
+    }
+
+    @Test
+    void normalizesParentSegmentsInThePolicyPath() throws IOException {
+        Path sub = Files.createDirectories(dir.resolve("deploy"));
+        Path config = Files.writeString(sub.resolve("airlock.yaml"), "policy: ../shared/policy.yaml\n" + ONE_UPSTREAM);
+
+        assertThat(ConfigLoader.load(config).policyFile())
+                .isEqualTo(dir.resolve("shared/policy.yaml").toAbsolutePath().normalize());
+    }
+
+    @Test
+    void keepsAnAbsolutePolicyPath() throws IOException {
+        Path elsewhere = dir.resolve("elsewhere").resolve("policy.yaml").toAbsolutePath();
+        Path config = writeRaw("policy: '" + elsewhere.toString().replace('\\', '/') + "'\n" + ONE_UPSTREAM);
+
+        assertThat(ConfigLoader.load(config).policyFile()).isEqualTo(elsewhere);
+    }
+
+    @Test
+    void requiresAPolicy() throws IOException {
+        for (String policyLine : new String[] {"", "policy:\n", "policy: ''\n", "policy: '   '\n"}) {
+            Path config = writeRaw(policyLine + ONE_UPSTREAM);
+
+            assertThatThrownBy(() -> ConfigLoader.load(config))
+                    .as("policy line %s", policyLine)
+                    .isInstanceOf(ConfigLoader.ConfigException.class)
+                    .hasMessageContaining("policy is required");
+        }
+    }
+
+    @Test
+    void rejectsAPolicyPathTheFileSystemCannotRepresent() throws IOException {
+        // "\0" in a double-quoted YAML string is a NUL character, which no file system accepts.
+        Path config = writeRaw("policy: \"bad\\0name.yaml\"\n" + ONE_UPSTREAM);
+
+        assertThatThrownBy(() -> ConfigLoader.load(config))
+                .isInstanceOf(ConfigLoader.ConfigException.class)
+                .hasMessageContaining("policy is not a valid path");
     }
 }

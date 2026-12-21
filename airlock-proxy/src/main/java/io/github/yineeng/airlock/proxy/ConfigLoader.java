@@ -1,6 +1,7 @@
 package io.github.yineeng.airlock.proxy;
 
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.HashSet;
 import java.util.Set;
@@ -42,12 +43,33 @@ public final class ConfigLoader {
             throw new ConfigException("cannot parse " + path + ": " + e.getOriginalMessage(), e);
         }
         validate(config);
-        return config;
+        return withPolicyResolved(config, path);
+    }
+
+    /**
+     * Resolves a relative policy path against the config file's directory, not the directory
+     * airlock happens to be started from. Started from somewhere else, a working-directory path
+     * could silently pick up a different file with the same name.
+     */
+    private static AirlockConfig withPolicyResolved(AirlockConfig config, Path configFile) {
+        Path dir = configFile.toAbsolutePath().getParent();
+        Path policy = dir.resolve(config.policy()).normalize();
+        return new AirlockConfig(policy.toString(), config.upstreams());
     }
 
     static void validate(AirlockConfig config) {
         if (config == null || config.upstreams() == null || config.upstreams().isEmpty()) {
             throw new ConfigException("at least one upstream is required");
+        }
+        if (config.policy() == null || config.policy().isBlank()) {
+            // No default policy: running without one would mean either allowing or denying
+            // everything, and neither should happen because a line was forgotten.
+            throw new ConfigException("policy is required: point it at a policy file, e.g. 'policy: policy.yaml'");
+        }
+        try {
+            Path.of(config.policy());
+        } catch (InvalidPathException e) {
+            throw new ConfigException("policy is not a valid path: " + config.policy());
         }
         Set<String> ids = new HashSet<>();
         for (AirlockConfig.Upstream upstream : config.upstreams()) {

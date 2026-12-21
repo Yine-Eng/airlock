@@ -48,7 +48,13 @@ class InboundGateE2ETest {
         Files.writeString(argFile, "-cp \"" + System.getProperty("java.class.path").replace('\\', '/') + "\"\n");
         String argFileRef = "@" + argFile.toString().replace('\\', '/');
         Path config = dir.resolve("airlock.yaml");
+        Files.writeString(dir.resolve("policy.yaml"), """
+                version: 1
+                rules:
+                  - { id: balances, tool: brokerage__get_balance, decision: allow }
+                """);
         Files.writeString(config, """
+                policy: policy.yaml
                 upstreams:
                   - id: brokerage
                     command: '%s'

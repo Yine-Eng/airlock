@@ -2,7 +2,13 @@
 #
 # Each upstream is an MCP server that airlock launches as a subprocess and talks to over stdio.
 # Its tools are exposed to the agent as <id>__<tool>, e.g. brokerage__transfer.
-# Relative paths resolve against the directory airlock is started from (the repository root here).
+#
+# The policy decides every tool call. A relative policy path resolves against this file's
+# directory, so the two files always stay together.
+policy: policy.yaml
+
+# A relative upstream command or argument resolves against the directory airlock is started from
+# (the repository root here), because it is passed to the launched process as is.
 upstreams:
   - id: brokerage
     command: java

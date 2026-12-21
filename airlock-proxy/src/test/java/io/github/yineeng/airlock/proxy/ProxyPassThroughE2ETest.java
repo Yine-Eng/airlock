@@ -54,8 +54,19 @@ class ProxyPassThroughE2ETest {
         Files.writeString(argFile, "-cp \"" + classpath + "\"\n");
         String argFileRef = "@" + argFile.toString().replace('\\', '/');
 
+        // These tests are about passing calls through unchanged, so every tool is allowed outright.
+        // The relative path also checks that the policy is found next to the config file.
+        Files.writeString(dir.resolve("allow-all.yaml"), """
+                version: 1
+                rules:
+                  - { id: balances, tool: brokerage__get_balance, decision: allow }
+                  - { id: orders, tool: brokerage__place_order, decision: allow }
+                  - { id: transfers, tool: brokerage__transfer, decision: allow }
+                  - { id: accounts, tool: brokerage__update_account, decision: allow }
+                """);
         Path config = dir.resolve("airlock.yaml");
         Files.writeString(config, """
+                policy: allow-all.yaml
                 upstreams:
                   - id: brokerage
                     command: '%s'

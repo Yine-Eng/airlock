@@ -1,0 +1,57 @@
+# airlock policy for the mock brokerage.
+#
+# How decisions are made:
+#   - Every rule whose tool and conditions match a call applies.
+#   - The strictest decision among them wins: deny > require_approval > allow.
+#   - A call that no rule allows is denied.
+#   - All conditions in one rule must hold. Numbers are compared exactly (0.1 is 0.1).
+#   - A field with the wrong type (e.g. "5000" as text where a number is checked) denies the call.
+#   - A missing field never satisfies an allow rule, and counts as satisfying deny and
+#     require_approval rules, so leaving a field out can only make the decision stricter.
+#
+# Tool names are the names airlock exposes: <upstream id>__<tool>.
+version: 1
+rules:
+  # Reading a balance changes nothing.
+  - id: read-balances
+    tool: brokerage__get_balance
+    decision: allow
+
+  # Transfers: small ones go through, larger ones need a person, very large ones never happen.
+  - id: small-transfers
+    tool: brokerage__transfer
+    decision: allow
+    when:
+      amount: { lte: 1000 }
+  - id: large-transfers
+    tool: brokerage__transfer
+    decision: require_approval
+    when:
+      amount: { gt: 1000 }
+  - id: huge-transfers
+    tool: brokerage__transfer
+    decision: deny
+    when:
+      amount: { gt: 10000 }
+
+  # Orders: a dry run only reports what would happen; a real order needs a person.
+  - id: dry-run-orders
+    tool: brokerage__place_order
+    decision: allow
+    when:
+      dry_run: { equals: true }
+  - id: real-orders
+    tool: brokerage__place_order
+    decision: require_approval
+    when:
+      dry_run: { equals: false }
+  - id: oversized-orders
+    tool: brokerage__place_order
+    decision: deny
+    when:
+      quantity: { gt: 1000 }
+
+  # Changing contact details is how account takeovers start: always ask a person.
+  - id: account-changes
+    tool: brokerage__update_account
+    decision: require_approval
