@@ -1,6 +1,8 @@
 package io.github.yineeng.airlock.proxy;
 
 import io.modelcontextprotocol.json.McpJsonDefaults;
+import io.modelcontextprotocol.json.McpJsonMapper;
+import io.modelcontextprotocol.json.jackson3.JacksonMcpJsonMapper;
 import io.modelcontextprotocol.server.McpServer;
 import io.modelcontextprotocol.server.McpSyncServer;
 import io.modelcontextprotocol.server.transport.StdioServerTransportProvider;
@@ -11,6 +13,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.List;
 import java.util.Map;
+import tools.jackson.databind.DeserializationFeature;
 
 /**
  * The MCP server face of airlock. It advertises every upstream tool under a namespaced name and
@@ -41,7 +44,13 @@ public final class AirlockProxy {
         ToolRegistry registry = new ToolRegistry();
         AirlockProxy proxy = new AirlockProxy(registry, upstreams, policy, audit);
 
-        var server = McpServer.sync(new StdioServerTransportProvider(McpJsonDefaults.getMapper(), in, out))
+        // Every inbound line is checked before the SDK reads it, and airlock's error replies share
+        // stdout with the SDK's replies without ever splitting one.
+        LineAtomicOutputStream replies = new LineAtomicOutputStream(out);
+        InputStream checked = new InboundMessageGate(in, replies, InboundMessageGate.DEFAULT_MAX_MESSAGE_BYTES,
+                message -> System.err.println("airlock: " + message));
+
+        var server = McpServer.sync(new StdioServerTransportProvider(exactNumbersMapper(), checked, replies))
                 .serverInfo("airlock", "0.1.0")
                 .capabilities(McpSchema.ServerCapabilities.builder().tools(false).build())
                 // The SDK would otherwise validate arguments against the advertised schema here.
@@ -92,6 +101,21 @@ public final class AirlockProxy {
         } finally {
             audit.result(route, failed, (System.nanoTime() - started) / 1_000_000);
         }
+    }
+
+    /**
+     * The SDK's own JSON settings, except that decimals are read as exact BigDecimal values rather
+     * than binary doubles. Tool arguments then reach the policy exactly as the client wrote them:
+     * 1000.00000000000001 stays above 1000 instead of rounding down to it.
+     */
+    static McpJsonMapper exactNumbersMapper() {
+        if (!(McpJsonDefaults.getMapper() instanceof JacksonMcpJsonMapper sdkDefault)) {
+            throw new IllegalStateException("expected the SDK's Jackson 3 JSON mapper, found "
+                    + McpJsonDefaults.getMapper().getClass().getName());
+        }
+        return new JacksonMcpJsonMapper(sdkDefault.getJsonMapper().rebuild()
+                .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+                .build());
     }
 
     /** Copies an upstream tool definition, changing only its name. */
