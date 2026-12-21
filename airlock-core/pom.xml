@@ -13,4 +13,12 @@
   <artifactId>airlock-core</artifactId>
   <name>airlock-core</name>
   <description>Policy, approval and audit logic. Deliberately free of MCP and transport dependencies.</description>
+
+  <dependencies>
+    <!-- Reads policy files. A file format, not a transport: core stays free of MCP. -->
+    <dependency>
+      <groupId>tools.jackson.dataformat</groupId>
+      <artifactId>jackson-dataformat-yaml</artifactId>
+    </dependency>
+  </dependencies>
 </project>
