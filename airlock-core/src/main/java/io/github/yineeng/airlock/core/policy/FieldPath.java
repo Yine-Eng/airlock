@@ -23,6 +23,11 @@ public record FieldPath(List<String> segments) {
         }
     }
 
+    /** True if {@code name} can be one part of a path. False for {@code a.b}, which is two parts. */
+    static boolean isValidSegment(String name) {
+        return SEGMENT.matcher(name).matches();
+    }
+
     /** Parses {@code a.b.c}. Returns empty for anything that is not a valid path. */
     static Optional<FieldPath> parse(String dotted) {
         // The -1 keeps empty parts, so "a..b", ".a" and "a." are rejected instead of silently fixed.
