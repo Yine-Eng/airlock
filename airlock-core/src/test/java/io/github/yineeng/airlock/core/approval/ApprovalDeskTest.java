@@ -109,9 +109,10 @@ class ApprovalDeskTest {
         HeldCall other = HeldCall.of("000000000001", "a1b2c3d4e5f6", TRANSFER_5001, START, Duration.ofHours(1));
         write("000000000001", ApprovalDecision.on(other, Verdict.APPROVE, "sampson", wall.instant()));
 
-        assertThat(hold(TRANSFER_5000)).isEqualTo(new Held("000000000001", false));
-        assertThat(warnings).containsExactly("ignoring the decision for ref 000000000001: it is for a different call"
-                + " than the one held (was " + request("000000000001") + " changed?)");
+        assertThat(hold(TRANSFER_5000)).isEqualTo(new Held("000000000002", true, "000000000001"));
+        assertThat(warnings).containsExactly("the call held as ref 000000000001 is held again as ref 000000000002:"
+                + " its decision is for a different call than the one held (was " + request("000000000001")
+                + " changed?)");
     }
 
     @Test
@@ -124,29 +125,56 @@ class ApprovalDeskTest {
         HeldCall read = HeldCall.parse(Files.readString(request("000000000001")), "test");
         write("000000000001", ApprovalDecision.on(read, Verdict.APPROVE, "sampson", wall.instant()));
 
-        assertThat(hold(TRANSFER_5000)).isInstanceOf(Held.class);
-        assertThat(warnings).singleElement().asString().contains("it is for a different call than the one held");
+        assertThat(hold(TRANSFER_5000)).isEqualTo(new Held("000000000002", true, "000000000001"));
+        assertThat(warnings).singleElement().asString().contains("its decision is for a different call than the one held");
+        // The real call is what is held again, for a person to see.
+        assertThat(HeldCall.parse(Files.readString(request("000000000002")), "test").sha256())
+                .isEqualTo(TRANSFER_5000.sha256());
     }
 
     @Test
-    void aDecisionFileThatNamesAnotherRefIsIgnored() throws IOException {
+    void aDecisionFileThatNamesAnotherRefCanNeverCountSoTheCallIsHeldAgain() throws IOException {
         hold(TRANSFER_5000);
         ApprovalDecision forOtherRef = new ApprovalDecision("00000000000f", TRANSFER_5000.sha256(), Verdict.APPROVE,
                 wall.instant(), "sampson");
         write("000000000001", forOtherRef);
 
-        assertThat(hold(TRANSFER_5000)).isEqualTo(new Held("000000000001", false));
-        assertThat(warnings).singleElement().asString().endsWith("it names ref 00000000000f");
+        assertThat(hold(TRANSFER_5000)).isEqualTo(new Held("000000000002", true, "000000000001"));
+        assertThat(warnings).singleElement().asString().endsWith(": its decision file names ref 00000000000f");
     }
 
     @Test
-    void anUnreadableDecisionIsReportedAndApprovesNothing() throws IOException {
+    void aDecisionFileThatIsNotAValidDecisionCanNeverCountSoTheCallIsHeldAgain() throws IOException {
         hold(TRANSFER_5000);
         Files.writeString(decision("000000000001"), "{\"verdict\": \"approve\"");
 
+        assertThat(hold(TRANSFER_5000)).isEqualTo(new Held("000000000002", true, "000000000001"));
+        assertThat(warnings).singleElement().asString().startsWith("the call held as ref 000000000001 is held again"
+                + " as ref 000000000002: its decision file is not valid: not valid JSON");
+    }
+
+    @Test
+    void aDecisionFileThatIsNotUtf8IsReadAndInvalidSoTheCallIsHeldAgain() throws IOException {
+        hold(TRANSFER_5000);
+        Files.write(decision("000000000001"), new byte[] {'{', (byte) 0xC3, (byte) 0x28, '}'});
+
+        assertThat(hold(TRANSFER_5000)).isEqualTo(new Held("000000000002", true, "000000000001"));
+        assertThat(warnings).singleElement().asString().endsWith(": its decision file is not valid: not valid UTF-8");
+    }
+
+    @Test
+    void aDecisionFileThatCannotBeOpenedNowKeepsTheCallUnderItsRef() throws IOException {
+        hold(TRANSFER_5000);
+        Files.createDirectory(decision("000000000001")); // exists, but cannot be read as a file
+
         assertThat(hold(TRANSFER_5000)).isEqualTo(new Held("000000000001", false));
         assertThat(warnings).singleElement().asString()
-                .startsWith("ignoring cannot read decision " + decision("000000000001") + ":");
+                .startsWith("ignoring " + decision("000000000001") + " for now: cannot read it (");
+
+        // Once it can be read, it counts: nothing about the call changed.
+        Files.delete(decision("000000000001"));
+        ApprovalDecision approval = decide("000000000001", Verdict.APPROVE);
+        assertThat(hold(TRANSFER_5000)).isEqualTo(new Approved("000000000001", approval));
     }
 
     // ---- rejecting -----------------------------------------------------------------------------
@@ -187,13 +215,33 @@ class ApprovalDeskTest {
         decide("000000000001", Verdict.APPROVE);
         wall.advance(Duration.ofMinutes(15));
 
-        assertThat(hold(TRANSFER_5000)).isEqualTo(new Held("000000000001", false));
-        assertThat(warnings).containsExactly("the approval for ref 000000000001 expired at 2026-12-22T10:15:00Z;"
-                + " the call is still held and can be approved again");
+        assertThat(hold(TRANSFER_5000)).isEqualTo(new Held("000000000002", true, "000000000001"));
+        assertThat(warnings).containsExactly("the call held as ref 000000000001 is held again as ref 000000000002:"
+                + " its approval expired at 2026-12-22T10:15:00Z unused");
+        assertThat(requestFiles()).containsExactly("000000000002.json");
 
-        // Approving again works: the call was still waiting.
-        ApprovalDecision again = decide("000000000001", Verdict.APPROVE);
-        assertThat(hold(TRANSFER_5000)).isEqualTo(new Approved("000000000001", again));
+        // Approving the new ref works, once.
+        ApprovalDecision again = decide("000000000002", Verdict.APPROVE);
+        assertThat(hold(TRANSFER_5000)).isEqualTo(new Approved("000000000002", again));
+        assertThat(hold(TRANSFER_5000)).isEqualTo(new Held("000000000003", true));
+    }
+
+    @Test
+    void aCallHeldAgainGetsAFreshRequestLifetime() throws IOException {
+        hold(TRANSFER_5000);
+        decide("000000000001", Verdict.APPROVE);
+        wall.advance(Duration.ofMinutes(50));
+        nanos += Duration.ofMinutes(50).toNanos();
+        assertThat(hold(TRANSFER_5000)).isEqualTo(new Held("000000000002", true, "000000000001"));
+
+        assertThat(HeldCall.parse(Files.readString(request("000000000002")), "test")).isEqualTo(new HeldCall(
+                "000000000002", "a1b2c3d4e5f6", TRANSFER_5000.canonicalJson(), TRANSFER_5000.sha256(),
+                START.plus(Duration.ofMinutes(50)), START.plus(Duration.ofMinutes(110)), "000000000001"));
+        // Past the first request's hour, but within the new one's: still held.
+        nanos += Duration.ofMinutes(59).toNanos();
+        assertThat(hold(TRANSFER_5000)).isEqualTo(new Held("000000000002", false));
+        nanos += Duration.ofMinutes(1).toNanos();
+        assertThat(hold(TRANSFER_5000)).isEqualTo(new Held("000000000003", true));
     }
 
     @Test
@@ -212,18 +260,24 @@ class ApprovalDeskTest {
         write("000000000001", new ApprovalDecision("000000000001", TRANSFER_5000.sha256(), Verdict.APPROVE,
                 START.minusSeconds(1), "sampson"));
 
-        assertThat(hold(TRANSFER_5000)).isInstanceOf(Held.class);
-        assertThat(warnings).containsExactly("ignoring the approval for ref 000000000001: it is dated before the call was held");
+        assertThat(hold(TRANSFER_5000)).isEqualTo(new Held("000000000002", true, "000000000001"));
+        assertThat(warnings).containsExactly("the call held as ref 000000000001 is held again as ref 000000000002:"
+                + " its approval is dated before the call was held");
     }
 
     @Test
-    void anApprovalDatedInTheFutureIsIgnored() throws IOException {
+    void anApprovalDatedInTheFutureIsIgnoredForNowAndKeepsTheCallUnderItsRef() throws IOException {
         hold(TRANSFER_5000);
-        write("000000000001", new ApprovalDecision("000000000001", TRANSFER_5000.sha256(), Verdict.APPROVE,
-                START.plus(Duration.ofHours(2)), "sampson"));
+        ApprovalDecision ahead = new ApprovalDecision("000000000001", TRANSFER_5000.sha256(), Verdict.APPROVE,
+                START.plus(Duration.ofMinutes(2)), "sampson");
+        write("000000000001", ahead);
 
-        assertThat(hold(TRANSFER_5000)).isInstanceOf(Held.class);
-        assertThat(warnings).containsExactly("ignoring the approval for ref 000000000001: it is dated in the future");
+        assertThat(hold(TRANSFER_5000)).isEqualTo(new Held("000000000001", false));
+        assertThat(warnings).containsExactly("ignoring the approval for ref 000000000001 for now: it is dated in the future");
+
+        // A clock that was behind catches up: the same approval now counts.
+        wall.advance(Duration.ofMinutes(2));
+        assertThat(hold(TRANSFER_5000)).isEqualTo(new Approved("000000000001", ahead));
     }
 
     // ---- limits and failures -------------------------------------------------------------------
@@ -239,6 +293,55 @@ class ApprovalDeskTest {
         Files.delete(requests);
         Files.createDirectory(requests);
         assertThat(hold(TRANSFER_5000)).as("the failed call was not remembered").isEqualTo(new Held("000000000002", true));
+    }
+
+    @Test
+    void whenTheNewRequestCannotBeWrittenTheCallStaysHeldUnderItsOldRef() throws IOException {
+        hold(TRANSFER_5000);
+        decide("000000000001", Verdict.APPROVE);
+        wall.advance(Duration.ofMinutes(15));
+        Files.createDirectory(request("000000000002")); // the new request file cannot be put in place
+
+        assertThatThrownBy(() -> hold(TRANSFER_5000)).isInstanceOf(IOException.class);
+
+        assertThat(request("000000000001")).as("the old request is kept").isRegularFile();
+        assertThat(warnings).isEmpty();
+        Files.delete(request("000000000002"));
+        assertThat(hold(TRANSFER_5000)).isEqualTo(new Held("000000000003", true, "000000000001"));
+        assertThat(requestFiles()).containsExactly("000000000003.json");
+    }
+
+    @Test
+    void aCallHeldAgainMustGetADifferentRefOrItsRequestFileWouldBeLost() throws IOException {
+        hold(TRANSFER_5000);
+        decide("000000000001", Verdict.APPROVE);
+        wall.advance(Duration.ofMinutes(15));
+
+        assertThatThrownBy(() -> desk.hold(TRANSFER_5000, () -> "000000000001"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("a call held again needs a new ref, not 000000000001");
+        assertThat(request("000000000001")).isRegularFile();
+        assertThat(warnings).isEmpty();
+        assertThat(hold(TRANSFER_5000)).isEqualTo(new Held("000000000002", true, "000000000001"));
+    }
+
+    @Test
+    void aCallIsHeldAgainEvenWhenTheMostCallsAreWaiting() throws IOException {
+        hold(TRANSFER_5000);
+        decide("000000000001", Verdict.APPROVE);
+        for (int i = 1; i < ApprovalDesk.MAX_HELD; i++) {
+            hold(fingerprint("t", Map.of("n", i)));
+        }
+        assertThat(hold(fingerprint("t", Map.of("n", -1)))).isEqualTo(new Full());
+        wall.advance(Duration.ofMinutes(15));
+
+        Outcome again = hold(TRANSFER_5000);
+
+        assertThat(again).isInstanceOfSatisfying(Held.class, h -> {
+            assertThat(h.isNew()).isTrue();
+            assertThat(h.replaces()).isEqualTo("000000000001");
+        });
+        assertThat(requestFiles()).hasSize(ApprovalDesk.MAX_HELD);
     }
 
     @Test

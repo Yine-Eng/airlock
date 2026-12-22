@@ -45,6 +45,38 @@ class ApprovalFilesTest {
         }
 
         @Test
+        void aCallHeldAgainNamesTheRefItReplacesAndReadsBack() {
+            HeldCall again = HeldCall.of("3f9a0c1b2d4e", "a1b2c3d4e5f6", TRANSFER, NOW, Duration.ofHours(1),
+                    "0123456789ab");
+
+            assertThat(again.toJson()).endsWith("""
+                      "expires_at" : "2026-12-22T11:15:30Z",
+                      "replaces" : "0123456789ab"
+                    }
+                    """);
+            assertThat(HeldCall.parse(again.toJson(), "test")).isEqualTo(again);
+            assertThat(held().replaces()).isNull();
+            assertThat(held().toJson()).doesNotContain("replaces");
+        }
+
+        @Test
+        void refusesAReplacedRefThatIsNotARefOrIsTheCallsOwn() {
+            String notARef = held().toJson().replace("\n}", ",\n  \"replaces\" : \"../../x\"\n}");
+            String own = held().toJson().replace("\n}", ",\n  \"replaces\" : \"3f9a0c1b2d4e\"\n}");
+            String notText = held().toJson().replace("\n}", ",\n  \"replaces\" : 12\n}");
+
+            assertThatThrownBy(() -> HeldCall.parse(notARef, "f")).isInstanceOf(ApprovalFileException.class)
+                    .satisfies(e -> assertThat(((ApprovalFileException) e).problems())
+                            .containsExactly("replaces: must be 12 lowercase hex digits"));
+            assertThatThrownBy(() -> HeldCall.parse(notText, "f")).isInstanceOf(ApprovalFileException.class)
+                    .satisfies(e -> assertThat(((ApprovalFileException) e).problems())
+                            .containsExactly("replaces: must be 12 lowercase hex digits"));
+            assertThatThrownBy(() -> HeldCall.parse(own, "f")).isInstanceOf(ApprovalFileException.class)
+                    .satisfies(e -> assertThat(((ApprovalFileException) e).problems())
+                            .containsExactly("replaces: must not be the call's own ref"));
+        }
+
+        @Test
         void readsBackExactlyAndShowsTheToolAndArguments() {
             HeldCall read = HeldCall.parse(held().toJson(), "test");
 
@@ -94,7 +126,7 @@ class ApprovalFilesTest {
             assertThatThrownBy(() -> HeldCall.parse(file, "f"))
                     .isInstanceOf(ApprovalFileException.class)
                     .satisfies(e -> assertThat(((ApprovalFileException) e).problems()).containsExactly(
-                            "extra: unknown key (expected: call, expires_at, instance, ref, requested_at, sha256, version)",
+                            "extra: unknown key (expected: call, expires_at, instance, ref, replaces, requested_at, sha256, version)",
                             "version: must be 1",
                             "ref: must be 12 lowercase hex digits",
                             "instance: must be 12 lowercase hex digits",

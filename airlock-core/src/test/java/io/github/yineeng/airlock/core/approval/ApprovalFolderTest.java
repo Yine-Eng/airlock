@@ -164,8 +164,10 @@ class ApprovalFolderTest {
 
         approvals.decide(approvals.waiting("000000000001"), Verdict.APPROVE, "sampson");
 
-        assertThat(desk.hold(TRANSFER_5000, () -> "000000000002")).isEqualTo(new Held("000000000001", false));
-        assertThat(warnings).singleElement().asString().contains("it is for a different call than the one held");
+        // The approval is for what was shown, so it cannot count; the real call is held again.
+        assertThat(desk.hold(TRANSFER_5000, () -> "000000000002"))
+                .isEqualTo(new Held("000000000002", true, "000000000001"));
+        assertThat(warnings).singleElement().asString().contains("its decision is for a different call than the one held");
     }
 
     @Test
@@ -262,7 +264,55 @@ class ApprovalFolderTest {
         assertThat(approvals.decide(call, Verdict.APPROVE, "S".repeat(128)).decidedBy()).hasSize(128);
     }
 
+    // ---- an approval that does not count -------------------------------------------------------
+
+    @Test
+    void anApprovalThatExpiredUnusedCanBeRenewedAndTheRenewalWorksOnce() throws IOException {
+        hold(desk, TRANSFER_5000, "000000000001");
+        approvals.decide(approvals.waiting("000000000001"), Verdict.APPROVE, "sampson");
+        passes(Duration.ofMinutes(15)); // approval_ttl: the agent did not come back in time
+
+        assertThat(desk.hold(TRANSFER_5000, () -> "000000000002")).isInstanceOf(Held.class);
+        String renewed = renewable(TRANSFER_5000);
+        assertThat(approvals.waiting(renewed).replaces()).isEqualTo("000000000001");
+        approvals.decide(approvals.waiting(renewed), Verdict.APPROVE, "sampson");
+
+        assertThat(desk.hold(TRANSFER_5000, () -> "000000000003")).isInstanceOf(Approved.class)
+                .extracting(outcome -> ((Approved) outcome).ref()).isEqualTo(renewed);
+        assertThat(desk.hold(TRANSFER_5000, () -> "000000000004")).isEqualTo(new Held("000000000004", true));
+    }
+
+    @Test
+    void aCallWhoseDecisionWasIgnoredCanStillBeDecidedProperly() throws IOException {
+        hold(desk, TRANSFER_5000, "000000000001");
+        // A decision for a different call: the desk ignores it, as it should.
+        CallFingerprint other = TRANSFER_7000;
+        HeldCall real = approvals.waiting("000000000001");
+        Files.writeString(approvals.decisionFile("000000000001"),
+                new ApprovalDecision(real.ref(), other.sha256(), Verdict.APPROVE, START, "mallory").toJson());
+
+        assertThat(desk.hold(TRANSFER_5000, () -> "000000000002")).isInstanceOf(Held.class);
+        String again = renewable(TRANSFER_5000);
+        approvals.decide(approvals.waiting(again), Verdict.APPROVE, "sampson");
+
+        assertThat(desk.hold(TRANSFER_5000, () -> "000000000003")).isInstanceOf(Approved.class);
+    }
+
     // ---- helpers -------------------------------------------------------------------------------
+
+    /** Both clocks move on together. */
+    private void passes(Duration d) {
+        wall.advance(d);
+        nanos += d.toNanos();
+    }
+
+    /** The ref a person finds the held call under with 'airlock pending'. */
+    private String renewable(CallFingerprint call) throws IOException {
+        List<HeldCall> waiting = approvals.pending().waiting();
+        assertThat(waiting).as("airlock pending lists the call").extracting(HeldCall::sha256)
+                .containsExactly(call.sha256());
+        return waiting.get(0).ref();
+    }
 
     private ApprovalDesk desk(String instance) throws IOException {
         return new ApprovalDesk(folder, instance, ApprovalSettings.DEFAULTS, wall, () -> nanos, warnings::add);

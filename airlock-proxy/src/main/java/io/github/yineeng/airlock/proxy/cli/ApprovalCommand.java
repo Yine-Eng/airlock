@@ -66,6 +66,9 @@ abstract class ApprovalCommand implements Callable<Integer> {
         out.println("  tool:      " + call.toolForDisplay());
         out.println("  held:      " + seconds(call.requestedAt()) + " (expires " + seconds(call.expiresAt()) + ")");
         out.println("  airlock:   " + call.instance());
+        if (call.replaces() != null) {
+            out.println("  replaces:  " + call.replaces() + " (its decision can no longer count)");
+        }
         out.println("  arguments:");
         for (String line : call.argumentsForDisplay(true).split("\n")) {
             out.println("    " + line);

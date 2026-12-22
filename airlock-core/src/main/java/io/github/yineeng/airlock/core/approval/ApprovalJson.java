@@ -68,6 +68,11 @@ final class ApprovalJson {
 
     /** Parses a JSON object and checks it has exactly the expected keys. */
     static Fields read(String json, String source, String what, Set<String> keys) {
+        return read(json, source, what, keys, Set.of());
+    }
+
+    /** Parses a JSON object and checks it has all the required keys, and no keys but those and the optional ones. */
+    static Fields read(String json, String source, String what, Set<String> keys, Set<String> optionalKeys) {
         Object value;
         try {
             value = JSON.readValue(json, Object.class);
@@ -80,7 +85,7 @@ final class ApprovalJson {
         }
         @SuppressWarnings("unchecked")
         Map<String, Object> fields = (Map<String, Object>) map;
-        return new Fields(fields, keys, "cannot read " + what + " " + source);
+        return new Fields(fields, keys, optionalKeys, "cannot read " + what + " " + source);
     }
 
     /** The fields of one file, read with every problem collected before any is reported. */
@@ -90,12 +95,14 @@ final class ApprovalJson {
         private final String summary;
         private final List<String> problems = new ArrayList<>();
 
-        private Fields(Map<String, Object> map, Set<String> keys, String summary) {
+        private Fields(Map<String, Object> map, Set<String> keys, Set<String> optionalKeys, String summary) {
             this.map = map;
             this.summary = summary;
-            String expected = String.join(", ", new TreeSet<>(keys));
+            Set<String> allowed = new TreeSet<>(keys);
+            allowed.addAll(optionalKeys);
+            String expected = String.join(", ", allowed);
             for (String key : new TreeSet<>(map.keySet())) {
-                if (!keys.contains(key)) {
+                if (!allowed.contains(key)) {
                     problems.add(key + ": unknown key (expected: " + expected + ")");
                 }
             }
@@ -113,7 +120,7 @@ final class ApprovalJson {
             }
         }
 
-        /** A text field that must match the format; null if it is missing or wrong. */
+        /** A text field that must match the format; null if it is missing (or optional and absent) or wrong. */
         String text(String key, Pattern format, String formatDescription) {
             Object v = map.get(key);
             if (!map.containsKey(key)) {

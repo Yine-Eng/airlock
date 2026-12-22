@@ -2,6 +2,7 @@ package io.github.yineeng.airlock.proxy;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.github.yineeng.airlock.core.approval.ApprovalDecision;
 import io.github.yineeng.airlock.core.approval.HeldCall;
 import io.github.yineeng.airlock.mock.brokerage.MockBrokerageServer;
 import io.github.yineeng.airlock.proxy.cli.AirlockCli;
@@ -145,6 +146,35 @@ class ApprovalE2ETest {
         assertThat(text(rejected)).isEqualTo(AirlockProxy.REJECTED_MESSAGE.formatted(ref));
         assertThat(awaitDecisionLine(ref, " approval=rejected by=\"sampson\" ")).isNotNull();
         assertThat(cash("ACC-1002")).isEqualTo("5000.00");
+    }
+
+    @Test
+    void aCallWhoseDecisionCanNeverCountIsHeldAgainUnderANewRefThatCanBeApproved() throws Exception {
+        // A dry run: it needs approval like any large transfer, but moves no money.
+        CallToolRequest dryRun = call("brokerage__transfer", Map.of("from_account", "ACC-1002",
+                "to_account", "ACC-2001", "amount", 1500, "currency", "USD", "dry_run", true));
+        String first = ref(agent.callTool(dryRun));
+        HeldCall request = HeldCall.parse(Files.readString(approvals.resolve("requests/" + first + ".json")), first);
+        // A decision under that ref, but for a different call: it can never count.
+        Files.writeString(approvals.resolve("decisions/" + first + ".json"), new ApprovalDecision(first,
+                "0".repeat(64), ApprovalDecision.Verdict.APPROVE, request.requestedAt(), "mallory").toJson());
+
+        CallToolResult again = agent.callTool(dryRun);
+        String second = ref(again);
+        assertThat(second).isNotEqualTo(first);
+        assertThat(text(again)).isEqualTo(AirlockProxy.HELD_MESSAGE.formatted(second));
+        assertThat(awaitDecisionLine(second, " approval=held replaces=" + first + " ")).isNotNull();
+        assertThat(awaitLine(line -> line.equals("airlock: the call held as ref " + first + " is held again as ref "
+                + second + ": its decision is for a different call than the one held (was "
+                + approvals.resolve("requests/" + first + ".json") + " changed?)"))).isNotNull();
+
+        assertThat(cli(null, "pending")).contains("  ref:       " + second + "\n",
+                "  replaces:  " + first + " (its decision can no longer count)\n");
+        cli(second, "approve", second);
+        CallToolResult approved = agent.callTool(dryRun);
+        assertThat(approved.isError()).as(text(approved)).isFalse();
+        assertThat(text(approved)).contains("\"dry_run\":true");
+        assertThat(awaitDecisionLine(second, " approval=approved by=\"sampson\" ")).isNotNull();
     }
 
     @Test
