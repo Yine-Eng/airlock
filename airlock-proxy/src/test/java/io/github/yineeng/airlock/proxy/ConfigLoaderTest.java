@@ -185,4 +185,17 @@ class ConfigLoaderTest {
                 .isInstanceOf(ConfigLoader.ConfigException.class)
                 .hasMessageContaining("must not be named *.lock");
     }
+
+    @Test
+    void theApprovalsFolderSitsNextToTheConfigWithTheSameBaseName() {
+        Path deploy = dir.resolve("deploy");
+
+        assertThat(ConfigLoader.approvalsFor(deploy.resolve("airlock.yaml")))
+                .isEqualTo(deploy.resolve("airlock.approvals").toAbsolutePath());
+        assertThat(ConfigLoader.approvalsFor(deploy.resolve("prod.yml")))
+                .isEqualTo(deploy.resolve("prod.approvals").toAbsolutePath());
+        assertThatThrownBy(() -> ConfigLoader.approvalsFor(dir.resolve("airlock.approvals")))
+                .isInstanceOf(ConfigLoader.ConfigException.class)
+                .hasMessageContaining("must not be named *.approvals");
+    }
 }

@@ -41,7 +41,7 @@ import org.junit.jupiter.api.io.TempDir;
 class PolicyEnforcementE2ETest {
 
     private static final String JAVA = Path.of(System.getProperty("java.home"), "bin", "java").toString();
-    private static final Pattern REF = Pattern.compile("Reference: ([0-9a-f]{12})$");
+    private static final Pattern REF = Pattern.compile("Reference: ([0-9a-f]{12})");
 
     @TempDir
     static Path dir;
@@ -103,12 +103,13 @@ class PolicyEnforcementE2ETest {
     }
 
     @Test
-    void largeTransferNeedsApprovalAndMovesNoMoney() throws InterruptedException {
+    void largeTransferIsHeldForApprovalAndMovesNoMoney() throws InterruptedException {
         CallToolResult result = agent.callTool(transfer("ACC-1001", "ACC-2001", 5000));
 
         assertThat(result.isError()).isTrue();
-        assertThat(text(result)).startsWith("airlock did not make this call because it needs human approval");
-        assertThat(auditLineFor(ref(result))).contains(" decision=require_approval rules=large-transfers ");
+        assertThat(text(result)).isEqualTo(AirlockProxy.HELD_MESSAGE.formatted(ref(result)));
+        assertThat(auditLineFor(ref(result))).contains(" decision=require_approval rules=large-transfers ")
+                .contains(" approval=held ");
         assertThat(cash("ACC-1001")).isEqualTo("25000.00");
     }
 

@@ -218,7 +218,8 @@ class LockfileE2ETest {
         Path policy = dir.resolve("policy.yaml");
         assertThat(awaitLine(line -> line.startsWith("airlock: startup "))).isEqualTo(
                 "airlock: startup policy=" + policy + " policySha256=" + Sha256.hex(Files.readAllBytes(policy))
-                        + " lockfile=" + lockfile + " lockfileSha256=" + Sha256.hex(Files.readAllBytes(lockfile)));
+                        + " lockfile=" + lockfile + " lockfileSha256=" + Sha256.hex(Files.readAllBytes(lockfile))
+                        + " decisions=" + dir.resolve("airlock.approvals").resolve("decisions") + " decisionsWritable=true");
     }
 
     @Test

@@ -16,6 +16,7 @@ Thumbs.db
 # Local runtime state
 *.jsonl
 approvals/
+*.approvals/
 
 # Secrets (none in v0.1; keep it that way)
 .env

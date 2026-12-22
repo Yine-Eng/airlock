@@ -1,5 +1,6 @@
 package io.github.yineeng.airlock.proxy;
 
+import io.github.yineeng.airlock.core.approval.ApprovalDesk;
 import io.github.yineeng.airlock.core.canonical.CanonicalJsonException;
 import io.github.yineeng.airlock.core.lock.ToolLockfile;
 import io.github.yineeng.airlock.core.policy.CallFingerprint;
@@ -19,6 +20,7 @@ import io.modelcontextprotocol.server.transport.StdioServerTransportProvider;
 import io.modelcontextprotocol.spec.McpSchema;
 import io.modelcontextprotocol.spec.McpSchema.CallToolRequest;
 import io.modelcontextprotocol.spec.McpSchema.CallToolResult;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.security.SecureRandom;
@@ -42,9 +44,19 @@ public final class AirlockProxy {
     /** What the agent sees when a call is denied. It says nothing about which rule or limit applied. */
     static final String DENIED_MESSAGE = "airlock blocked this call because the policy does not allow it. Reference: %s";
 
-    /** What the agent sees when a call needs approval. Approvals arrive in M2; until then nothing is forwarded. */
-    static final String APPROVAL_MESSAGE = "airlock did not make this call because it needs human approval, "
-            + "and approvals are not available in this version. Reference: %s";
+    /**
+     * What the agent sees while a call waits for a person. The retry must be the same call: an
+     * approval is tied to the exact arguments.
+     */
+    static final String HELD_MESSAGE = "airlock is holding this call until a person approves it. Reference: %s. "
+            + "Once it is approved, make exactly the same call again; a call with any change needs its own approval.";
+
+    /** What the agent sees when a person rejected the call. */
+    static final String REJECTED_MESSAGE = "airlock did not make this call because a person rejected it. Reference: %s";
+
+    /** What the agent sees when too many calls are already waiting for a person. */
+    static final String FULL_MESSAGE = "airlock did not make this call because it needs human approval and too many "
+            + "calls are already waiting for one. Reference: %s";
 
     private static final SecureRandom RANDOM = new SecureRandom();
 
@@ -55,6 +67,7 @@ public final class AirlockProxy {
     private final Supplier<String> refs;
     private final ToolLockfile lockfile;
     private final String lockName;
+    private final ApprovalDesk approvals;
     /** Served tools whose definition changed while running. Never emptied. */
     private final Set<String> blocked = ConcurrentHashMap.newKeySet();
 
@@ -65,7 +78,7 @@ public final class AirlockProxy {
     }
 
     AirlockProxy(ToolRegistry registry, Forwarder upstreams, PolicyEngine engine, AuditSink audit,
-            Supplier<String> refs, ToolLockfile lockfile, String lockName) {
+            Supplier<String> refs, ToolLockfile lockfile, String lockName, ApprovalDesk approvals) {
         this.registry = registry;
         this.upstreams = upstreams;
         this.engine = engine;
@@ -73,6 +86,7 @@ public final class AirlockProxy {
         this.refs = refs;
         this.lockfile = lockfile;
         this.lockName = lockName;
+        this.approvals = approvals;
     }
 
     /**
@@ -84,8 +98,8 @@ public final class AirlockProxy {
      * @throws PolicyException if the policy names tools the lockfile does not approve, or fields
      *     those tools do not have, or checks a field in a way its schema rules out
      */
-    public static McpSyncServer start(UpstreamConnections upstreams, Guardrails guardrails, AuditSink audit,
-            InputStream in, OutputStream out) {
+    public static McpSyncServer start(UpstreamConnections upstreams, Guardrails guardrails, ApprovalDesk approvals,
+            AuditSink audit, InputStream in, OutputStream out) {
         ToolLockfile lockfile = guardrails.lockfile();
         String lockName = guardrails.lockfileFile().getFileName().toString();
 
@@ -119,11 +133,17 @@ public final class AirlockProxy {
         }
 
         AirlockProxy proxy = new AirlockProxy(registry, upstreams::call, new PolicyEngine(guardrails.policy()), audit,
-                AirlockProxy::newRef, lockfile, lockName);
+                AirlockProxy::newRef, lockfile, lockName, approvals);
         upstreams.onToolsChanged(proxy::toolsChanged);
 
+        if (approvals.decisionsWritable()) {
+            System.err.println("airlock: warning: airlock can write to " + approvals.decisionsFolder()
+                    + ", so anything running as this user, an upstream tool included, could approve calls;"
+                    + " make that folder read-only to the user airlock runs as");
+        }
+
         // Record what is in force before the first call can arrive.
-        audit.startup(guardrails);
+        audit.startup(guardrails, approvals);
 
         // Every inbound line is checked before the SDK reads it, and airlock's error replies share
         // stdout with the SDK's replies without ever splitting one.
@@ -214,21 +234,53 @@ public final class AirlockProxy {
                     "denied because checking the call failed unexpectedly (" + e.getClass().getSimpleName() + ")");
         }
 
-        // 3. Record the decision before anything is forwarded. If this throws, nothing is sent.
-        audit.decision(ref, route, evaluation, fingerprint);
+        // 3. A call that needs approval is held for a person, refused if a person rejected it, or
+        //    let through once if a person approved exactly this call. A held call keeps one ref
+        //    across retries, so the agent, the person and the records all name it the same way.
+        ApprovalDesk.Outcome approval = null;
+        if (evaluation.decision() == Decision.REQUIRE_APPROVAL) {
+            String fresh = ref;
+            try {
+                approval = approvals.hold(fingerprint, () -> fresh);
+                ref = switch (approval) {
+                    case ApprovalDesk.Held held -> held.ref();
+                    case ApprovalDesk.Approved approved -> approved.ref();
+                    case ApprovalDesk.Rejected rejected -> rejected.ref();
+                    case ApprovalDesk.Full full -> fresh;
+                };
+            } catch (IOException | RuntimeException e) {
+                // Fail closed: a call that cannot be held is denied, not forwarded.
+                evaluation = new Evaluation(Decision.DENY, evaluation.matchedRules(),
+                        "denied because the call could not be held for approval (" + e.getClass().getSimpleName() + ")");
+            }
+        }
+
+        // 4. Record the decision before anything is forwarded. If this throws, nothing is sent
+        //    (an approval already used up by step 3 is then spent: the person approves again).
+        audit.decision(ref, route, evaluation, fingerprint, approval);
 
         switch (evaluation.decision()) {
             case DENY:
                 return errorResult(DENIED_MESSAGE.formatted(ref));
             case REQUIRE_APPROVAL:
-                return errorResult(APPROVAL_MESSAGE.formatted(ref));
+                switch (approval) {
+                    case ApprovalDesk.Held held:
+                        return errorResult(HELD_MESSAGE.formatted(ref));
+                    case ApprovalDesk.Rejected rejected:
+                        return errorResult(REJECTED_MESSAGE.formatted(ref));
+                    case ApprovalDesk.Full full:
+                        return errorResult(FULL_MESSAGE.formatted(ref));
+                    case ApprovalDesk.Approved approved:
+                        break;
+                }
+                break;
             case ALLOW:
                 break;
             default:
                 throw new IllegalStateException("unhandled decision " + evaluation.decision());
         }
 
-        // 4. Forward the checked copy, then record the outcome.
+        // 5. Forward the checked copy, then record the outcome.
         long started = System.nanoTime();
         boolean failed = true;
         try {
