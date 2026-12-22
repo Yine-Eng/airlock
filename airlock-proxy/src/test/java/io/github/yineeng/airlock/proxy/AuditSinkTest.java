@@ -63,6 +63,15 @@ class AuditSinkTest {
     }
 
     @Test
+    void reasonCannotHideOrRedrawPartOfTheLine() {
+        // A line separator, a terminal command that erases the line, and a right-to-left override.
+        Evaluation evaluation = new Evaluation(Decision.DENY, List.of(), "a\u2028b\u001b[2Kc\u202ed");
+
+        assertThat(AuditSink.decisionLine("r", TRANSFER, evaluation, null, null))
+                .endsWith(" reason=\"a\\u2028b\\u001b[2Kc\\u202ed\"");
+    }
+
+    @Test
     void decisionLineSaysWhatBecameOfACallThatNeedsApproval() {
         Evaluation approval = new Evaluation(Decision.REQUIRE_APPROVAL, List.of("large"), "approval required by rule large");
         ApprovalDecision approved = new ApprovalDecision("r", "a".repeat(64), ApprovalDecision.Verdict.APPROVE,

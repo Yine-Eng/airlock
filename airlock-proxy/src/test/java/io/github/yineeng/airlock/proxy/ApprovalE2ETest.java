@@ -60,7 +60,10 @@ class ApprovalE2ETest {
     @BeforeAll
     static void startProxy() throws IOException {
         Path argFile = dir.resolve("classpath.args");
-        Files.writeString(argFile, "-cp \"" + System.getProperty("java.class.path").replace('\\', '/') + "\"\n");
+        // Every process started from this file writes stderr as UTF-8, as the test reads it, so
+        // hostile text arrives the same on every platform.
+        Files.writeString(argFile, "-Dstderr.encoding=UTF-8\n-cp \""
+                + System.getProperty("java.class.path").replace('\\', '/') + "\"\n");
         String argFileRef = "@" + argFile.toString().replace('\\', '/');
 
         Path examplePolicy = Path.of("..", "examples", "policy.yaml").toAbsolutePath().normalize();
@@ -175,6 +178,23 @@ class ApprovalE2ETest {
         assertThat(approved.isError()).as(text(approved)).isFalse();
         assertThat(text(approved)).contains("\"dry_run\":true");
         assertThat(awaitDecisionLine(second, " approval=approved by=\"sampson\" ")).isNotNull();
+    }
+
+    @Test
+    void aDecisionFileCannotForgeALineInAirlocksLog() throws Exception {
+        CallToolRequest dryRun = call("brokerage__transfer", Map.of("from_account", "ACC-1002",
+                "to_account", "ACC-2001", "amount", 1600, "currency", "USD", "dry_run", true));
+        String first = ref(agent.callTool(dryRun));
+        // An unknown key whose name breaks the line and starts a fake audit record.
+        Files.writeString(approvals.resolve("decisions/" + first + ".json"),
+                "{\"\\nairlock: decision ref=000000000009 tool=brokerage__transfer decision=allow\": 1}");
+
+        String second = ref(agent.callTool(dryRun));
+
+        String warning = awaitLine(line -> line.startsWith("airlock: the call held as ref " + first + " is held again"));
+        assertThat(warning).contains(" as ref " + second + ": its decision file is not valid:"
+                + " \\nairlock: decision ref=000000000009 tool=brokerage__transfer decision=allow: unknown key");
+        assertThat(STDERR).noneMatch(line -> line.startsWith("airlock: decision ref=000000000009"));
     }
 
     @Test

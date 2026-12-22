@@ -63,6 +63,7 @@ guardrail files (see the checklist below):
   program can fake one. It stops casual misuse; the folder permissions are the actual protection.
 - **Records are not tamper-evident or durable.** Startup, decision and result records are lines on
   stderr; whoever controls that output can drop or change them. The hash-chained audit log is M3.
+  What an upstream or a file can put into a line is escaped, so it cannot add lines of its own.
 - **The guardrail files are not protected by airlock.** Whoever can write the policy, the lockfile
   or the config controls airlock from its next start. The startup record carries the SHA-256 of the
   policy and lockfile, so a change shows in the log. Refusing files that others can write is

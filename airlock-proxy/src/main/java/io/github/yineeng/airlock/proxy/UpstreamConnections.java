@@ -1,5 +1,6 @@
 package io.github.yineeng.airlock.proxy;
 
+import io.github.yineeng.airlock.core.io.LogText;
 import io.modelcontextprotocol.client.McpClient;
 import io.modelcontextprotocol.client.McpSyncClient;
 import io.modelcontextprotocol.client.transport.ServerParameters;
@@ -53,8 +54,10 @@ public final class UpstreamConnections implements AutoCloseable {
                 .env(upstream.env())
                 .build();
         StdioClientTransport transport = new StdioClientTransport(params, McpJsonDefaults.getMapper());
-        // Upstream stderr is relayed to ours, prefixed so it is clear which server said what.
-        transport.setStdErrorHandler(line -> System.err.println("[" + upstream.id() + "] " + line));
+        // Upstream stderr is relayed to ours, prefixed so it is clear which server said what. Each
+        // line is escaped, so a server cannot hide its prefix or forge a line of airlock's own.
+        transport.setStdErrorHandler(
+                line -> System.err.println("[" + upstream.id() + "] " + LogText.oneLine(line)));
 
         McpSyncClient client = McpClient.sync(transport)
                 .clientInfo(McpSchema.Implementation.builder("airlock", "0.1.0").build())
@@ -68,7 +71,8 @@ public final class UpstreamConnections implements AutoCloseable {
             client.initialize();
         } catch (RuntimeException e) {
             client.close();
-            throw new IllegalStateException("upstream '" + upstream.id() + "' failed to start: " + e.getMessage(), e);
+            throw new IllegalStateException(
+                    "upstream '" + upstream.id() + "' failed to start: " + LogText.oneLine(e.getMessage()), e);
         }
         return client;
     }
@@ -115,7 +119,8 @@ public final class UpstreamConnections implements AutoCloseable {
             try {
                 client.closeGracefully();
             } catch (RuntimeException e) {
-                System.err.println("airlock: error stopping upstream '" + serverId + "': " + e.getMessage());
+                System.err.println(
+                        "airlock: error stopping upstream '" + serverId + "': " + LogText.oneLine(e.getMessage()));
             }
         });
     }

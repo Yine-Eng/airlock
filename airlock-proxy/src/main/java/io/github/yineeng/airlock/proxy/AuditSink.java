@@ -2,6 +2,7 @@ package io.github.yineeng.airlock.proxy;
 
 import io.github.yineeng.airlock.core.approval.ApprovalDesk;
 import io.github.yineeng.airlock.core.approval.ApprovalSettings;
+import io.github.yineeng.airlock.core.io.LogText;
 import io.github.yineeng.airlock.core.policy.CallFingerprint;
 import io.github.yineeng.airlock.core.policy.Evaluation;
 
@@ -103,9 +104,10 @@ public interface AuditSink {
 
     /**
      * Text made safe to put between quotes on one line. Reasons are built from rule ids and field
-     * names, and approvers' names are printable, but quotes and line breaks are escaped anyway.
+     * names, and approvers' names have no control characters, but backslashes, quotes and anything
+     * {@link LogText#oneLine} escapes are escaped anyway.
      */
     private static String quoted(String text) {
-        return text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\r", "\\r").replace("\n", "\\n");
+        return LogText.oneLine(text.replace("\\", "\\\\").replace("\"", "\\\""));
     }
 }

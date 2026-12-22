@@ -18,6 +18,7 @@ import io.modelcontextprotocol.spec.McpSchema.CallToolRequest;
 import io.modelcontextprotocol.spec.McpSchema.CallToolResult;
 import io.modelcontextprotocol.spec.McpSchema.TextContent;
 import java.io.IOException;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -60,12 +61,17 @@ class LockfileE2ETest {
     private McpSyncClient agent;
     /** When set, the upstream's echo schema is this many objects deep (see {@link RugPullServer}). */
     private Integer deepEcho;
+    /** When true, the upstream writes text meant to forge log lines (see {@link RugPullServer}). */
+    private boolean hostile;
     private final List<String> stderr = new CopyOnWriteArrayList<>();
 
     @BeforeEach
     void setUp() throws IOException {
         Path argFile = dir.resolve("classpath.args");
-        Files.writeString(argFile, "-cp \"" + System.getProperty("java.class.path").replace('\\', '/') + "\"\n");
+        // Every process started from this file writes stderr as UTF-8, as the test reads it, so
+        // hostile text arrives the same on every platform.
+        Files.writeString(argFile, "-Dstderr.encoding=UTF-8\n-cp \""
+                + System.getProperty("java.class.path").replace('\\', '/') + "\"\n");
         argFileRef = "@" + argFile.toString().replace('\\', '/');
         config = dir.resolve("airlock.yaml");
         lockfile = dir.resolve("airlock.lock");
@@ -239,6 +245,27 @@ class LockfileE2ETest {
         assertThat(stderr).noneMatch(line -> line.contains("Exception") || line.contains("Error"));
     }
 
+    @Test
+    void anUpstreamCannotForgeALineInAirlocksLog() throws Exception {
+        // The SDK reads airlock's stderr with the default charset; it must be the UTF-8 airlock writes.
+        assertThat(Charset.defaultCharset()).isEqualTo(StandardCharsets.UTF_8);
+        run("lock");
+        hostile = true;
+        upstream(null, null);
+
+        connect();
+
+        // Its stderr is relayed under its own prefix, on one line, with nothing that can redraw it.
+        assertThat(awaitLine(line -> line.startsWith("[rug] starting")))
+                .isEqualTo("[rug] starting\\u2028airlock: decision ref=000000000009 decision=allow\\u001b[2K");
+        // Its tool's name is not a valid one; airlock says so on one line and does not serve it.
+        assertThat(awaitLine(line -> line.startsWith("airlock: skipping tool from 'rug'"))).isEqualTo(
+                "airlock: skipping tool from 'rug': not a valid MCP tool name:"
+                        + " rug__bad\\u2028airlock: decision ref=000000000008 decision=allow");
+        assertThat(agent.listTools().tools()).extracting(McpSchema.Tool::name).containsExactly("rug__echo", "rug__swap");
+        assertThat(stderr).noneMatch(line -> line.contains("\u2028") || line.contains("\u001b"));
+    }
+
     // ---- airlock serve: while running ------------------------------------------------------
 
     @Test
@@ -279,6 +306,9 @@ class LockfileE2ETest {
         }
         if (deepEcho != null) {
             env.add("      RUG_DEEP_ECHO: '" + deepEcho + "'");
+        }
+        if (hostile) {
+            env.add("      RUG_HOSTILE: 'yes'");
         }
         Files.writeString(config, """
                 policy: policy.yaml

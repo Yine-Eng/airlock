@@ -1,5 +1,6 @@
 package io.github.yineeng.airlock.core.approval;
 
+import io.github.yineeng.airlock.core.io.LogText;
 import java.util.List;
 
 /** An approval file that cannot be read, with every problem found. */
@@ -11,8 +12,8 @@ public final class ApprovalFileException extends RuntimeException {
     private final transient List<String> problems;
 
     ApprovalFileException(String summary, List<String> problems) {
-        super(summary + ":\n  - " + String.join("\n  - ", problems));
-        this.problems = List.copyOf(problems);
+        super(LogText.list(summary, problems));
+        this.problems = problems.stream().map(LogText::oneLine).toList();
     }
 
     /** Each problem on its own. */

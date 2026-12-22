@@ -1,5 +1,6 @@
 package io.github.yineeng.airlock.core.policy;
 
+import io.github.yineeng.airlock.core.io.LogText;
 import java.util.List;
 
 /**
@@ -14,8 +15,8 @@ public final class PolicyException extends RuntimeException {
     private final transient List<String> problems;
 
     PolicyException(String source, List<String> problems) {
-        super("invalid policy " + source + ":\n  - " + String.join("\n  - ", problems));
-        this.problems = List.copyOf(problems);
+        super(LogText.list("invalid policy " + source, problems));
+        this.problems = problems.stream().map(LogText::oneLine).toList();
     }
 
     PolicyException(String message) {
@@ -23,8 +24,8 @@ public final class PolicyException extends RuntimeException {
     }
 
     PolicyException(String message, Throwable cause) {
-        super(message, cause);
-        this.problems = List.of(message);
+        super(LogText.oneLine(message), cause);
+        this.problems = List.of(getMessage());
     }
 
     /** Each mistake on its own, e.g. {@code rules[0] 'small-transfers': when.amount.gt: must be a number}. */

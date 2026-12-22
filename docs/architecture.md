@@ -99,6 +99,7 @@ airlock (ApprovalDesk)                 airlock.approvals/              a person 
 | `UpstreamTools`, `ToolRegistry` | airlock-proxy | Exposed names (ADR 0004) and exact lookup from exposed name to `(serverId, upstreamName)`. |
 | `AirlockProxy` | airlock-proxy | MCP server face; startup comparison and the request path above. |
 | `AuditSink` | airlock-proxy | Provisional record of startup, decisions and results as stderr lines; replaced in M3. |
+| `AirlockLogProvider`, `AirlockLogger` | airlock-proxy | SLF4J backend for the libraries' own log records: WARN and above, escaped, to stderr (ADR 0012). |
 | `PolicyLoader`, `PolicyEngine`, `PolicyToolCheck` | airlock-core | Parse the policy, decide each call, check rules against tool schemas. |
 | `CanonicalJson`, `Sha256`, `CallFingerprint` | airlock-core | RFC 8785 canonical form and fingerprints. |
 | `ToolLockfile` | airlock-core | Read, compare and write the lockfile. |
@@ -115,6 +116,14 @@ airlock-core has no MCP dependency: it works on parsed JSON (maps, lists, string
 - **stdout carries only JSON-RPC.** All logging goes to stderr. `serve` keeps a private handle to
   the real stdout for the transport and redirects `System.out` to stderr, so a stray `println`
   cannot corrupt the protocol stream. Upstream stderr is relayed with a `[serverId]` prefix.
+- **One record, one line.** Text from outside airlock that ends up in a log line (upstream stderr
+  and tool names, keys and parser messages from files others wrote) goes through
+  `LogText.oneLine`, which escapes line breaks, other control characters, Unicode line separators
+  and invisible formatting characters such as text-direction overrides. Such text cannot start a
+  line that looks like one of airlock's records, or redraw one in a terminal. Error reports that
+  list several problems keep one problem per line, each escaped. Libraries' log records (the MCP
+  SDK's above all) go through airlock's own SLF4J backend, which escapes them the same way
+  (ADR 0012).
 - **Exit on stdin EOF.** The SDK client stops a stdio server with `Process.destroy()`, which on
   Windows terminates the process without running shutdown hooks. airlock and the mock servers
   therefore watch stdin and shut down (stopping their own subprocesses) when it closes. If airlock

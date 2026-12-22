@@ -35,10 +35,10 @@
       <groupId>info.picocli</groupId>
       <artifactId>picocli</artifactId>
     </dependency>
+    <!-- Logging goes to airlock's own SLF4J backend (proxy.log, ADR 0012): it must be the only one. -->
     <dependency>
       <groupId>org.slf4j</groupId>
-      <artifactId>slf4j-simple</artifactId>
-      <scope>runtime</scope>
+      <artifactId>slf4j-api</artifactId>
     </dependency>
 
     <!-- The end-to-end test launches the mock brokerage from the test classpath. -->
@@ -46,6 +46,12 @@
       <groupId>io.github.yine-eng.airlock</groupId>
       <artifactId>airlock-mock-brokerage</artifactId>
       <scope>test</scope>
+      <exclusions>
+        <exclusion>
+          <groupId>org.slf4j</groupId>
+          <artifactId>slf4j-simple</artifactId>
+        </exclusion>
+      </exclusions>
     </dependency>
   </dependencies>
 

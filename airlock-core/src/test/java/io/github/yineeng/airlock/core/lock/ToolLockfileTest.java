@@ -259,6 +259,15 @@ class ToolLockfileTest {
     }
 
     @Test
+    void aKeyInTheFileCannotAddALineToTheProblemReport() {
+        String json = "{\"version\": 1, \"tools\": {}, \"x\\u2028airlock: forged\": 1}";
+
+        assertThatThrownBy(() -> ToolLockfile.parse(json, "airlock.lock"))
+                .isInstanceOf(LockfileException.class)
+                .hasMessage("invalid lockfile airlock.lock:\n  - x\\u2028airlock: forged: unknown key (expected: tools, version)");
+    }
+
+    @Test
     void rejectsFilesThatAreNotOneStrictJsonObject() {
         for (String json : List.of("", "[]", "{\"version\": 1, \"tools\": {}} {}", "{\"version\": 1, \"version\": 1, \"tools\": {}}",
                 "{\"version\": 1.0, \"tools\": {}}", "{\"version\": 1}", "{\"version\": 1, \"tools\": []}")) {

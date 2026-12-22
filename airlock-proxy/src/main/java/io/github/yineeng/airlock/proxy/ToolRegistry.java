@@ -1,5 +1,6 @@
 package io.github.yineeng.airlock.proxy;
 
+import io.github.yineeng.airlock.core.io.LogText;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -39,11 +40,12 @@ public final class ToolRegistry {
      */
     public RoutedTool register(String serverId, String upstreamName) {
         if (!ConfigLoader.SERVER_ID.matcher(serverId).matches()) {
-            throw new IllegalArgumentException("invalid server id: " + serverId);
+            throw new IllegalArgumentException("invalid server id: " + LogText.oneLine(serverId));
         }
         String exposed = exposedName(serverId, upstreamName);
         if (!MCP_TOOL_NAME.matcher(exposed).matches()) {
-            throw new IllegalArgumentException("not a valid MCP tool name: " + exposed);
+            // The name is the upstream's text and ends up in airlock's log.
+            throw new IllegalArgumentException("not a valid MCP tool name: " + LogText.oneLine(exposed));
         }
         RoutedTool route = new RoutedTool(exposed, serverId, upstreamName);
         if (byExposedName.putIfAbsent(exposed, route) != null) {

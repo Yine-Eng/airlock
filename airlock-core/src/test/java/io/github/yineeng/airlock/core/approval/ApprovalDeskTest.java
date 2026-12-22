@@ -154,6 +154,21 @@ class ApprovalDeskTest {
     }
 
     @Test
+    void aDecisionFileCannotForgeALogLineThroughTheWarningAboutIt() throws IOException {
+        hold(TRANSFER_5000);
+        // The key's name is the file writer's text, and the warning quotes it.
+        Files.writeString(decision("000000000001"),
+                "{\"\\nairlock: decision ref=000000000009 tool=brokerage__transfer decision=allow\": 1}");
+
+        hold(TRANSFER_5000);
+
+        assertThat(warnings).singleElement().asString()
+                .doesNotContain("\n", "\r")
+                .contains("not valid: \\nairlock: decision ref=000000000009 tool=brokerage__transfer decision=allow:"
+                        + " unknown key (expected: ");
+    }
+
+    @Test
     void aDecisionFileThatIsNotUtf8IsReadAndInvalidSoTheCallIsHeldAgain() throws IOException {
         hold(TRANSFER_5000);
         Files.write(decision("000000000001"), new byte[] {'{', (byte) 0xC3, (byte) 0x28, '}'});

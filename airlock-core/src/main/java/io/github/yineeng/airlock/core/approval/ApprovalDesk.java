@@ -1,6 +1,7 @@
 package io.github.yineeng.airlock.core.approval;
 
 import io.github.yineeng.airlock.core.io.AtomicFiles;
+import io.github.yineeng.airlock.core.io.LogText;
 import io.github.yineeng.airlock.core.policy.CallFingerprint;
 import java.io.IOException;
 import java.nio.charset.CharacterCodingException;
@@ -130,7 +131,9 @@ public final class ApprovalDesk {
         this.settings = Objects.requireNonNull(settings, "settings");
         this.clock = Objects.requireNonNull(clock, "clock");
         this.nanoTime = Objects.requireNonNull(nanoTime, "nanoTime");
-        this.warnings = Objects.requireNonNull(warnings, "warnings");
+        Objects.requireNonNull(warnings, "warnings");
+        // Warnings quote text from files others wrote: every one is put on one line, whoever receives it.
+        this.warnings = message -> warnings.accept(LogText.oneLine(message));
         Files.createDirectories(requests);
         Files.createDirectories(decisions);
     }
@@ -138,7 +141,8 @@ public final class ApprovalDesk {
     /**
      * Opens the approvals folder, creating its two parts if they are missing.
      *
-     * @param warnings receives a line for each decision file that is ignored, and why
+     * @param warnings receives a line for each decision file that is ignored, and why; each is one
+     *     line, with any text quoted from a file escaped by {@link LogText#oneLine}
      */
     public static ApprovalDesk open(Path folder, ApprovalSettings settings, Consumer<String> warnings) throws IOException {
         byte[] id = new byte[6];
