@@ -37,8 +37,8 @@ Agent / MCP client
    │  stdio, JSON-RPC (newline-delimited)
    ▼
 InboundMessageGate: each raw line is checked before the SDK reads it (ADR 0007)
-   │  invalid UTF-8 or JSON, duplicate keys, bad JSON-RPC shape, oversized → error reply, session
-   │  stays open; anything else is passed on byte for byte
+   │  invalid UTF-8 or JSON, duplicate keys, nested over 500 levels, bad JSON-RPC shape,
+   │  oversized → error reply, session stays open; anything else is passed on byte for byte
    ▼
 airlock-proxy: MCP server face (SDK StdioServerTransportProvider + McpSyncServer)
    │ tools/list  → the approved tool definitions, renamed <serverId>__<toolName>

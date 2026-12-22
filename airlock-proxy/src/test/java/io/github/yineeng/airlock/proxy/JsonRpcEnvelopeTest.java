@@ -100,6 +100,20 @@ class JsonRpcEnvelopeTest {
         assertThat(reply(line)).isEqualTo(expected("null", -32700, "Parse error: message is nested too deeply"));
     }
 
+    @Test
+    void acceptsNestingUpToFiveHundredLevelsAndRejectsOneMore() {
+        // The limit is set explicitly; this fails if it, or a library default it relies on, moves.
+        assertThat(JsonRpcEnvelope.MAX_NESTING_DEPTH).isEqualTo(500);
+        assertThat(check(nestedTo(500))).isEmpty();
+        assertThat(reply(nestedTo(501))).isEqualTo(expected("null", -32700, "Parse error: message is nested too deeply"));
+    }
+
+    /** A valid request nested exactly {@code levels} deep: the message, its params, then lists. */
+    private static String nestedTo(int levels) {
+        int lists = levels - 2;
+        return "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{\"x\":" + "[".repeat(lists) + "]".repeat(lists) + "}}";
+    }
+
     // ---- invalid requests (-32600) -------------------------------------------------------------
 
     @ParameterizedTest

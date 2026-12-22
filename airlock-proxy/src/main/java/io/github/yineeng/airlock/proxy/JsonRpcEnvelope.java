@@ -6,7 +6,9 @@ import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.Optional;
 import tools.jackson.core.JacksonException;
+import tools.jackson.core.StreamReadConstraints;
 import tools.jackson.core.StreamReadFeature;
+import tools.jackson.core.json.JsonFactory;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -29,7 +31,16 @@ final class JsonRpcEnvelope {
     static final int PARSE_ERROR = -32700;
     static final int INVALID_REQUEST = -32600;
 
-    private static final JsonMapper STRICT = JsonMapper.builder()
+    /**
+     * The deepest nesting accepted, counting the message object itself as the first level. This is
+     * Jackson's current default, set here so that a library upgrade cannot change it unnoticed.
+     * Tool arguments are held to a tighter limit when the call is fingerprinted.
+     */
+    static final int MAX_NESTING_DEPTH = 500;
+
+    private static final JsonMapper STRICT = JsonMapper.builder(JsonFactory.builder()
+                    .streamReadConstraints(StreamReadConstraints.builder().maxNestingDepth(MAX_NESTING_DEPTH).build())
+                    .build())
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .build();
