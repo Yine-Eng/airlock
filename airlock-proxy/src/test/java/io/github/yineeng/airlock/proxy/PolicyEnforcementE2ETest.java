@@ -159,6 +159,30 @@ class PolicyEnforcementE2ETest {
     }
 
     @Test
+    void callNestedTooDeeplyToFingerprintIsDeniedWithARecordAndNotForwarded() throws InterruptedException {
+        // A transfer the rules allow, with a memo 150 lists deep: within the inbound gate's limit
+        // (500), so it reaches the proxy, but deeper than a fingerprint accepts (100).
+        Object memo = "x";
+        for (int i = 0; i < 150; i++) {
+            memo = List.of(memo);
+        }
+        CallToolResult result = agent.callTool(call("brokerage__transfer", Map.of(
+                "from_account", "ACC-1001", "to_account", "ACC-2001", "amount", 500, "currency", "USD",
+                "memo", memo)));
+
+        assertThat(result.isError()).isTrue();
+        String ref = ref(result);
+        assertThat(text(result)).isEqualTo(AirlockProxy.DENIED_MESSAGE.formatted(ref));
+        assertThat(auditLineFor(ref)).contains(" decision=deny ").contains(" sha256=- ")
+                .contains("denied because the call cannot be fingerprinted: $.arguments.memo[0]")
+                .contains("nested more than 100 levels deep");
+        // The money did not move, so the brokerage never received the call; and airlock recorded no
+        // result for it, which it does for every call it forwards.
+        assertThat(cash("ACC-1001")).isEqualTo("25000.00");
+        assertThat(STDERR).noneMatch(line -> line.startsWith("airlock: result ref=" + ref + " "));
+    }
+
+    @Test
     void dryRunOrderIsAllowedButARealOrderNeedsApproval() throws InterruptedException {
         CallToolResult dryRun = agent.callTool(order(true));
         assertThat(dryRun.isError()).as(text(dryRun)).isFalse();

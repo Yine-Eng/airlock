@@ -4,7 +4,9 @@ import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.math.MathContext;
 import java.math.RoundingMode;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 
@@ -20,13 +22,21 @@ import java.util.Map;
  * mean exactly what was sent. Every value this class accepts is written exactly as RFC 8785
  * writes it.
  *
+ * <p>Nesting is limited to {@value #MAX_DEPTH} levels. The writer itself uses a loop, not
+ * recursion, so deep input cannot exhaust its stack whatever the thread's stack size; the limit
+ * keeps absurdly nested values away from code that does recurse, such as the JSON serializer that
+ * sends a tool call upstream.
+ *
  * <p>Input is parsed JSON as Java objects: {@code null}, Boolean, String, Number, Map with String
  * keys, and List.
  */
 public final class CanonicalJson {
 
-    /** Deeper nesting is rejected rather than risking a stack overflow. */
-    static final int MAX_DEPTH = 1000;
+    /**
+     * The deepest nesting accepted: a value inside more than this many objects and lists is
+     * rejected. Real tool arguments and schemas are a few levels deep.
+     */
+    static final int MAX_DEPTH = 100;
 
     private CanonicalJson() {
     }
@@ -40,11 +50,37 @@ public final class CanonicalJson {
      */
     public static String write(Object value) {
         StringBuilder out = new StringBuilder();
-        write(value, out, "$", 0);
+        // The objects and lists opened but not yet closed, innermost first. Values are visited in
+        // the same order a recursive writer would visit them: depth first, keys in sorted order.
+        Deque<Open> open = new ArrayDeque<>();
+        writeValue(value, out, "$", 0, open);
+        while (!open.isEmpty()) {
+            Open current = open.peek();
+            int i = current.next;
+            if (i == current.size()) {
+                out.append(current.keys == null ? ']' : '}');
+                open.pop();
+                continue;
+            }
+            current.next++;
+            if (i > 0) {
+                out.append(',');
+            }
+            if (current.keys == null) {
+                writeValue(current.list.get(i), out, current.path + "[" + i + "]", current.depth + 1, open);
+            } else {
+                String key = current.keys.get(i);
+                String keyPath = current.path + "." + key;
+                writeString(key, out, keyPath);
+                out.append(':');
+                writeValue(current.map.get(key), out, keyPath, current.depth + 1, open);
+            }
+        }
         return out.toString();
     }
 
-    private static void write(Object value, StringBuilder out, String path, int depth) {
+    /** Writes a scalar completely, or writes the opening bracket of an object or list and opens it. */
+    private static void writeValue(Object value, StringBuilder out, String path, int depth, Deque<Open> open) {
         if (depth > MAX_DEPTH) {
             throw new CanonicalJsonException(path + ": nested more than " + MAX_DEPTH + " levels deep");
         }
@@ -53,45 +89,51 @@ public final class CanonicalJson {
             case Boolean b -> out.append(b ? "true" : "false");
             case String s -> writeString(s, out, path);
             case Number n -> out.append(number(n, path));
-            case Map<?, ?> map -> writeObject(map, out, path, depth);
-            case List<?> list -> writeArray(list, out, path, depth);
+            case Map<?, ?> map -> {
+                List<String> keys = new ArrayList<>(map.size());
+                for (Object key : map.keySet()) {
+                    if (!(key instanceof String s)) {
+                        throw new CanonicalJsonException(path + ": object key " + key + " is not text");
+                    }
+                    keys.add(s);
+                }
+                // RFC 8785 sorts keys by their UTF-16 code units, which is exactly what String.compareTo does.
+                keys.sort(String::compareTo);
+                out.append('{');
+                open.push(new Open(path, depth, null, map, keys));
+            }
+            case List<?> list -> {
+                out.append('[');
+                open.push(new Open(path, depth, list, null, null));
+            }
             default -> throw new CanonicalJsonException(path + ": " + value.getClass().getSimpleName() + " is not a JSON value");
         }
     }
 
-    private static void writeObject(Map<?, ?> map, StringBuilder out, String path, int depth) {
-        List<String> keys = new ArrayList<>(map.size());
-        for (Object key : map.keySet()) {
-            if (!(key instanceof String s)) {
-                throw new CanonicalJsonException(path + ": object key " + key + " is not text");
-            }
-            keys.add(s);
-        }
-        // RFC 8785 sorts keys by their UTF-16 code units, which is exactly what String.compareTo does.
-        keys.sort(String::compareTo);
-        out.append('{');
-        for (int i = 0; i < keys.size(); i++) {
-            if (i > 0) {
-                out.append(',');
-            }
-            String key = keys.get(i);
-            String keyPath = path + "." + key;
-            writeString(key, out, keyPath);
-            out.append(':');
-            write(map.get(key), out, keyPath, depth + 1);
-        }
-        out.append('}');
-    }
+    /** An object or list whose opening bracket is written and whose members are being written. */
+    private static final class Open {
+        private final String path;
+        private final int depth;
+        /** The list's elements, or null for an object. */
+        private final List<?> list;
+        /** The object, or null for a list. */
+        private final Map<?, ?> map;
+        /** The object's keys in sorted order, or null for a list. */
+        private final List<String> keys;
+        /** The index of the next member to write. */
+        private int next;
 
-    private static void writeArray(List<?> list, StringBuilder out, String path, int depth) {
-        out.append('[');
-        for (int i = 0; i < list.size(); i++) {
-            if (i > 0) {
-                out.append(',');
-            }
-            write(list.get(i), out, path + "[" + i + "]", depth + 1);
+        private Open(String path, int depth, List<?> list, Map<?, ?> map, List<String> keys) {
+            this.path = path;
+            this.depth = depth;
+            this.list = list;
+            this.map = map;
+            this.keys = keys;
         }
-        out.append(']');
+
+        private int size() {
+            return keys == null ? list.size() : keys.size();
+        }
     }
 
     // ---- strings -------------------------------------------------------------------------------

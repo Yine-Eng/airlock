@@ -58,6 +58,8 @@ class LockfileE2ETest {
     private Path config;
     private Path lockfile;
     private McpSyncClient agent;
+    /** When set, the upstream's echo schema is this many objects deep (see {@link RugPullServer}). */
+    private Integer deepEcho;
     private final List<String> stderr = new CopyOnWriteArrayList<>();
 
     @BeforeEach
@@ -121,6 +123,25 @@ class LockfileE2ETest {
         assertThat(result.exitCode).isEqualTo(2);
         assertThat(result.stderr).contains("rules[0] 'short-texts': when.txt: rug__echo has no field 'txt' (fields: text)")
                 .contains("airlock: the lockfile was not written");
+        assertThat(lockfile).doesNotExist();
+    }
+
+    @Test
+    void lockRefusesAToolDefinitionNestedTooDeeplyToFingerprint() throws Exception {
+        // 60 schema objects, each two levels below the last: about 120 levels, more than the
+        // fingerprint accepts (100) but well within what the JSON parsers accept (500).
+        deepEcho = 60;
+        upstream(null, null);
+
+        Result result = run("lock");
+
+        assertThat(result.exitCode).as(result.stderr).isEqualTo(2);
+        assertThat(result.stderr)
+                .contains("airlock: cannot lock the upstream tools:")
+                .contains("  - rug__echo: the definition cannot be fingerprinted: $.definition.inputSchema.properties.x.")
+                .contains(": nested more than 100 levels deep")
+                .contains("airlock: the lockfile was not written")
+                .doesNotContain("Exception");
         assertThat(lockfile).doesNotExist();
     }
 
@@ -200,6 +221,22 @@ class LockfileE2ETest {
                         + " lockfile=" + lockfile + " lockfileSha256=" + Sha256.hex(Files.readAllBytes(lockfile)));
     }
 
+    @Test
+    void serveHidesAnApprovedToolWhoseDefinitionIsNowNestedTooDeeply() throws Exception {
+        run("lock");
+        deepEcho = 60;
+        upstream(null, null);
+
+        connect();
+
+        // The definition cannot be fingerprinted, so it cannot match the approved one: the tool is
+        // hidden like any other changed tool, and airlock serves the rest.
+        assertThat(agent.listTools().tools()).extracting(McpSchema.Tool::name).containsExactly("rug__swap");
+        assertThat(stderr).contains("airlock: hiding rug__echo: its definition changed since airlock.lock was written;"
+                + " run 'airlock lock' to review and approve it");
+        assertThat(stderr).noneMatch(line -> line.contains("Exception") || line.contains("Error"));
+    }
+
     // ---- airlock serve: while running ------------------------------------------------------
 
     @Test
@@ -237,6 +274,9 @@ class LockfileE2ETest {
         }
         if (extraTool != null) {
             env.add("      RUG_EXTRA_TOOL: " + extraTool);
+        }
+        if (deepEcho != null) {
+            env.add("      RUG_DEEP_ECHO: '" + deepEcho + "'");
         }
         Files.writeString(config, """
                 policy: policy.yaml

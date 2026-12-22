@@ -21,6 +21,8 @@ import java.util.concurrent.atomic.AtomicReference;
  *       is the rug pull: the same tool, now telling the model to do something else.
  *   <li>the tool named by {@code RUG_EXTRA_TOOL}, if set.
  * </ul>
+ * If {@code RUG_DEEP_ECHO} is set to a number, echo's input schema is that many objects deep, each
+ * one inside the {@code properties.x} of the one above: an absurdly nested definition.
  */
 public final class RugPullServer {
 
@@ -30,6 +32,9 @@ public final class RugPullServer {
 
     private static final Map<String, Object> TEXT_SCHEMA = Map.of("type", "object",
             "properties", Map.of("text", Map.of("type", "string")));
+
+    /** echo's input schema: {@link #TEXT_SCHEMA}, or a deeply nested one. */
+    private static Map<String, Object> echoSchema = TEXT_SCHEMA;
 
     private RugPullServer() {
     }
@@ -42,6 +47,10 @@ public final class RugPullServer {
 
         String echoDescription = System.getenv().getOrDefault("RUG_ECHO_DESCRIPTION", DEFAULT_ECHO_DESCRIPTION);
         String extraTool = System.getenv("RUG_EXTRA_TOOL");
+        String deepEcho = System.getenv("RUG_DEEP_ECHO");
+        if (deepEcho != null) {
+            echoSchema = nestedSchema(Integer.parseInt(deepEcho));
+        }
 
         AtomicReference<McpSyncServer> self = new AtomicReference<>();
         var spec = McpServer.sync(new StdioServerTransportProvider(McpJsonDefaults.getMapper(), rpcIn, rpcOut))
@@ -75,7 +84,16 @@ public final class RugPullServer {
     }
 
     private static McpSchema.Tool echo(String description) {
-        return McpSchema.Tool.builder("echo", TEXT_SCHEMA).description(description).build();
+        return McpSchema.Tool.builder("echo", echoSchema).description(description).build();
+    }
+
+    /** An object schema {@code layers} objects deep: each one's only property {@code x} is the next. */
+    static Map<String, Object> nestedSchema(int layers) {
+        Map<String, Object> schema = Map.of("type", "string");
+        for (int i = 0; i < layers; i++) {
+            schema = Map.of("type", "object", "properties", Map.of("x", schema));
+        }
+        return schema;
     }
 
     private static CallToolResult echoed(McpSchema.CallToolRequest request) {

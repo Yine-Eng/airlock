@@ -14,6 +14,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -342,21 +343,90 @@ class CanonicalJsonTest {
         }
 
         @Test
-        void acceptsNestingUpToTheLimitAndRejectsDeeperWithoutCrashing() {
-            assertThat(CanonicalJson.write(nested(CanonicalJson.MAX_DEPTH))).endsWith("\"x\"" + "]".repeat(CanonicalJson.MAX_DEPTH));
-            assertThatThrownBy(() -> CanonicalJson.write(nested(CanonicalJson.MAX_DEPTH + 1)))
-                    .isInstanceOf(CanonicalJsonException.class)
-                    .hasMessageEndingWith("nested more than " + CanonicalJson.MAX_DEPTH + " levels deep");
-            assertThatThrownBy(() -> CanonicalJson.write(nested(50_000))).isInstanceOf(CanonicalJsonException.class);
+        void reportsTheFirstProblemInWritingOrder() {
+            // Keys are written in sorted order, so "a" is reached before "b" whatever the map's order.
+            Map<String, Object> map = new LinkedHashMap<>();
+            map.put("b", List.of(LocalDate.of(2026, 1, 1)));
+            map.put("a", Map.of("deeper", new AtomicInteger(5)));
+
+            assertThatThrownBy(() -> CanonicalJson.write(map)).hasMessage("$.a.deeper: unsupported number type AtomicInteger");
+        }
+    }
+
+    /**
+     * Nesting is limited to 100 levels, and checking the limit must never exhaust the stack. Each
+     * case runs on a thread with a small, fixed stack, so the result does not depend on the machine,
+     * its default stack size or how far the JIT has compiled the writer. A recursive writer passed
+     * these cases on some machines and overflowed on others.
+     */
+    @Nested
+    class Nesting {
+
+        private static final long SMALL_STACK_BYTES = 256 * 1024;
+
+        @Test
+        void theLimitIsOneHundredLevels() {
+            assertThat(CanonicalJson.MAX_DEPTH).isEqualTo(100);
         }
 
-        /** "x" inside {@code levels} lists. */
-        private static Object nested(int levels) {
+        @ParameterizedTest(name = "{0}")
+        @CsvSource({"lists", "objects"})
+        void acceptsOneHundredLevels(String shape) {
+            Object result = onSmallStack(() -> CanonicalJson.write(nested(shape, 100)));
+
+            assertThat(result).isEqualTo(open(shape).repeat(100) + "\"x\"" + close(shape).repeat(100));
+        }
+
+        @ParameterizedTest(name = "{0}, {1} levels")
+        @CsvSource({"lists, 101", "lists, 50000", "objects, 101", "objects, 50000"})
+        void rejectsDeeperNestingAtTheFirstValueTooDeep(String shape, int levels) {
+            Object result = onSmallStack(() -> CanonicalJson.write(nested(shape, levels)));
+
+            assertThat(result).isInstanceOf(CanonicalJsonException.class);
+            assertThat(((Throwable) result).getMessage())
+                    .isEqualTo("$" + step(shape).repeat(101) + ": nested more than 100 levels deep");
+        }
+
+        /** "x" inside {@code levels} lists, or inside {@code levels} objects with the single key "k". */
+        private static Object nested(String shape, int levels) {
             Object value = "x";
             for (int i = 0; i < levels; i++) {
-                value = List.of(value);
+                value = shape.equals("lists") ? List.of(value) : Map.of("k", value);
             }
             return value;
+        }
+
+        private static String open(String shape) {
+            return shape.equals("lists") ? "[" : "{\"k\":";
+        }
+
+        private static String close(String shape) {
+            return shape.equals("lists") ? "]" : "}";
+        }
+
+        /** How the error path grows by one level. */
+        private static String step(String shape) {
+            return shape.equals("lists") ? "[0]" : ".k";
+        }
+
+        /** Runs the task on a thread with a small stack; returns its result, or what it threw. */
+        private static Object onSmallStack(Supplier<Object> task) {
+            Object[] outcome = new Object[1];
+            Thread thread = new Thread(null, () -> {
+                try {
+                    outcome[0] = task.get();
+                } catch (Throwable t) { // StackOverflowError included: the test must see it, not lose it
+                    outcome[0] = t;
+                }
+            }, "small-stack", SMALL_STACK_BYTES);
+            thread.start();
+            try {
+                thread.join();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError("interrupted", e);
+            }
+            return outcome[0];
         }
     }
 
