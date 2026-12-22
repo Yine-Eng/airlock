@@ -12,6 +12,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
 
 /**
  * Launches each configured upstream MCP server as a subprocess and holds one SDK client per
@@ -21,6 +22,7 @@ public final class UpstreamConnections implements AutoCloseable {
 
     private final Map<String, McpSyncClient> clients;
     private final AtomicBoolean closed = new AtomicBoolean();
+    private volatile BiConsumer<String, List<McpSchema.Tool>> toolsChanged = (serverId, tools) -> { };
 
     private UpstreamConnections(Map<String, McpSyncClient> clients) {
         this.clients = clients;
@@ -35,7 +37,7 @@ public final class UpstreamConnections implements AutoCloseable {
         UpstreamConnections connections = new UpstreamConnections(clients);
         try {
             for (AirlockConfig.Upstream upstream : upstreams) {
-                clients.put(upstream.id(), start(upstream, timeout));
+                clients.put(upstream.id(), start(upstream, timeout, connections));
             }
         } catch (RuntimeException e) {
             connections.close();
@@ -44,7 +46,8 @@ public final class UpstreamConnections implements AutoCloseable {
         return connections;
     }
 
-    private static McpSyncClient start(AirlockConfig.Upstream upstream, Duration timeout) {
+    private static McpSyncClient start(AirlockConfig.Upstream upstream, Duration timeout,
+            UpstreamConnections connections) {
         ServerParameters params = ServerParameters.builder(upstream.command())
                 .args(upstream.args())
                 .env(upstream.env())
@@ -57,6 +60,9 @@ public final class UpstreamConnections implements AutoCloseable {
                 .clientInfo(McpSchema.Implementation.builder("airlock", "0.1.0").build())
                 .requestTimeout(timeout)
                 .initializationTimeout(timeout)
+                // When the server announces that its tools changed, the SDK fetches the new list
+                // (every page) and hands it over here.
+                .toolsChangeConsumer(tools -> connections.toolsChanged.accept(upstream.id(), tools))
                 .build();
         try {
             client.initialize();
@@ -65,6 +71,14 @@ public final class UpstreamConnections implements AutoCloseable {
             throw new IllegalStateException("upstream '" + upstream.id() + "' failed to start: " + e.getMessage(), e);
         }
         return client;
+    }
+
+    /**
+     * Sets who is told when an upstream announces that its tools changed: the server id and its
+     * complete new tool list. Replaces any earlier listener.
+     */
+    public void onToolsChanged(BiConsumer<String, List<McpSchema.Tool>> listener) {
+        this.toolsChanged = listener;
     }
 
     /** Lists every upstream's tools, following pagination, keyed by server id in config order. */

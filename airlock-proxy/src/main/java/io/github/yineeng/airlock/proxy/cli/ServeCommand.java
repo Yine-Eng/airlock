@@ -1,11 +1,12 @@
 package io.github.yineeng.airlock.proxy.cli;
 
+import io.github.yineeng.airlock.core.policy.PolicyException;
 import io.github.yineeng.airlock.proxy.AirlockConfig;
 import io.github.yineeng.airlock.proxy.AirlockProxy;
 import io.github.yineeng.airlock.proxy.AuditSink;
-import io.github.yineeng.airlock.proxy.CallPolicy;
 import io.github.yineeng.airlock.proxy.ConfigLoader;
 import io.github.yineeng.airlock.proxy.EofSignalingInputStream;
+import io.github.yineeng.airlock.proxy.Guardrails;
 import io.github.yineeng.airlock.proxy.UpstreamConnections;
 import io.modelcontextprotocol.server.McpSyncServer;
 import java.io.InputStream;
@@ -39,6 +40,15 @@ final class ServeCommand implements Callable<Integer> {
             return 2;
         }
 
+        // Read the policy and lockfile before launching anything, so a broken file fails fast.
+        Guardrails guardrails;
+        try {
+            guardrails = GuardrailFiles.guardrails(cfg.policyFile(), ConfigLoader.lockfileFor(config), config);
+        } catch (GuardrailFiles.Problem | ConfigLoader.ConfigException e) {
+            System.err.println("airlock: " + e.getMessage());
+            return 2;
+        }
+
         // stdout carries the JSON-RPC stream. Keep a handle to it for the transport and send
         // everything else that might print to stdout to stderr instead.
         PrintStream rpcOut = System.out;
@@ -56,8 +66,14 @@ final class ServeCommand implements Callable<Integer> {
 
         try (UpstreamConnections upstreams = connected) {
             Runtime.getRuntime().addShutdownHook(new Thread(upstreams::close, "airlock-shutdown"));
-            McpSyncServer server = AirlockProxy.start(upstreams, CallPolicy.allowAll(), AuditSink.stderr(),
-                    rpcIn, rpcOut);
+            McpSyncServer server;
+            try {
+                server = AirlockProxy.start(upstreams, guardrails, AuditSink.stderr(), rpcIn, rpcOut);
+            } catch (PolicyException e) {
+                // The policy does not fit the approved tools. Closing the upstreams stops them.
+                System.err.println("airlock: " + e.getMessage());
+                return 2;
+            }
             System.err.printf("airlock: serving %d upstream(s) over stdio%n", cfg.upstreams().size());
             stdinClosed.await();
             server.closeGracefully();

@@ -1,6 +1,18 @@
 package io.github.yineeng.airlock.proxy;
 
+import io.github.yineeng.airlock.core.canonical.CanonicalJsonException;
+import io.github.yineeng.airlock.core.lock.ToolLockfile;
+import io.github.yineeng.airlock.core.policy.CallFingerprint;
+import io.github.yineeng.airlock.core.policy.Decision;
+import io.github.yineeng.airlock.core.policy.Evaluation;
+import io.github.yineeng.airlock.core.policy.PolicyEngine;
+import io.github.yineeng.airlock.core.policy.PolicyException;
+import io.github.yineeng.airlock.core.policy.PolicyToolCheck;
+import io.github.yineeng.airlock.core.policy.ToolCall;
+
 import io.modelcontextprotocol.json.McpJsonDefaults;
+import io.modelcontextprotocol.json.McpJsonMapper;
+import io.modelcontextprotocol.json.jackson3.JacksonMcpJsonMapper;
 import io.modelcontextprotocol.server.McpServer;
 import io.modelcontextprotocol.server.McpSyncServer;
 import io.modelcontextprotocol.server.transport.StdioServerTransportProvider;
@@ -9,8 +21,16 @@ import io.modelcontextprotocol.spec.McpSchema.CallToolRequest;
 import io.modelcontextprotocol.spec.McpSchema.CallToolResult;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.security.SecureRandom;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
+import tools.jackson.databind.DeserializationFeature;
 
 /**
  * The MCP server face of airlock. It advertises every upstream tool under a namespaced name and
@@ -19,79 +39,227 @@ import java.util.Map;
  */
 public final class AirlockProxy {
 
-    private final ToolRegistry registry;
-    private final UpstreamConnections upstreams;
-    private final CallPolicy policy;
-    private final AuditSink audit;
+    /** What the agent sees when a call is denied. It says nothing about which rule or limit applied. */
+    static final String DENIED_MESSAGE = "airlock blocked this call because the policy does not allow it. Reference: %s";
 
-    AirlockProxy(ToolRegistry registry, UpstreamConnections upstreams, CallPolicy policy, AuditSink audit) {
+    /** What the agent sees when a call needs approval. Approvals arrive in M2; until then nothing is forwarded. */
+    static final String APPROVAL_MESSAGE = "airlock did not make this call because it needs human approval, "
+            + "and approvals are not available in this version. Reference: %s";
+
+    private static final SecureRandom RANDOM = new SecureRandom();
+
+    private final ToolRegistry registry;
+    private final Forwarder upstreams;
+    private final PolicyEngine engine;
+    private final AuditSink audit;
+    private final Supplier<String> refs;
+    private final ToolLockfile lockfile;
+    private final String lockName;
+    /** Served tools whose definition changed while running. Never emptied. */
+    private final Set<String> blocked = ConcurrentHashMap.newKeySet();
+
+    /** Sends an allowed call to its upstream. {@link UpstreamConnections#call} in production. */
+    @FunctionalInterface
+    interface Forwarder {
+        CallToolResult call(String serverId, String toolName, Map<String, Object> arguments);
+    }
+
+    AirlockProxy(ToolRegistry registry, Forwarder upstreams, PolicyEngine engine, AuditSink audit,
+            Supplier<String> refs, ToolLockfile lockfile, String lockName) {
         this.registry = registry;
         this.upstreams = upstreams;
-        this.policy = policy;
+        this.engine = engine;
         this.audit = audit;
+        this.refs = refs;
+        this.lockfile = lockfile;
+        this.lockName = lockName;
     }
 
     /**
-     * Aggregates the upstream tools and starts serving them over the given streams.
+     * Aggregates the upstream tools, serves the ones the lockfile approves, checks the policy
+     * against the approved definitions and starts serving over the given streams. Nothing is
+     * served if the check fails.
      *
      * @return the running server; close it to stop serving
+     * @throws PolicyException if the policy names tools the lockfile does not approve, or fields
+     *     those tools do not have, or checks a field in a way its schema rules out
      */
-    public static McpSyncServer start(UpstreamConnections upstreams, CallPolicy policy, AuditSink audit,
+    public static McpSyncServer start(UpstreamConnections upstreams, Guardrails guardrails, AuditSink audit,
             InputStream in, OutputStream out) {
-        ToolRegistry registry = new ToolRegistry();
-        AirlockProxy proxy = new AirlockProxy(registry, upstreams, policy, audit);
+        ToolLockfile lockfile = guardrails.lockfile();
+        String lockName = guardrails.lockfileFile().getFileName().toString();
 
-        var server = McpServer.sync(new StdioServerTransportProvider(McpJsonDefaults.getMapper(), in, out))
+        // Serve only tools whose definition is exactly the approved one. A changed or new tool
+        // stays hidden until a person reviews it with 'airlock lock' and restarts airlock.
+        Map<String, UpstreamTools.Exposed> offered = UpstreamTools.expose(upstreams.listTools());
+        ToolLockfile.Comparison comparison = lockfile.compare(UpstreamTools.definitions(offered));
+        for (String name : comparison.changed()) {
+            System.err.println("airlock: hiding " + name + ": its definition changed since " + lockName
+                    + " was written; run 'airlock lock' to review and approve it");
+        }
+        for (String name : comparison.added()) {
+            System.err.println("airlock: hiding " + name + ": it is not in " + lockName
+                    + "; run 'airlock lock' to review and approve it");
+        }
+        for (String name : comparison.missing()) {
+            System.err.println("airlock: warning: " + name + " is in " + lockName + " but no upstream offers it");
+        }
+
+        // The policy is checked against what a person approved, not against whatever the
+        // upstreams say today: a changed tool is hidden, it does not stop airlock from starting.
+        PolicyToolCheck.check(guardrails.policy(), lockfile.inputSchemas(), "in " + lockName,
+                guardrails.policyFile().toString());
+
+        ToolRegistry registry = new ToolRegistry();
+        List<McpSchema.Tool> served = new ArrayList<>();
+        for (String name : comparison.matching()) {
+            UpstreamTools.Exposed exposed = offered.get(name);
+            ToolRegistry.RoutedTool route = registry.register(exposed.route().serverId(), exposed.route().upstreamName());
+            served.add(renamed(exposed.tool(), route.exposedName()));
+        }
+
+        AirlockProxy proxy = new AirlockProxy(registry, upstreams::call, new PolicyEngine(guardrails.policy()), audit,
+                AirlockProxy::newRef, lockfile, lockName);
+        upstreams.onToolsChanged(proxy::toolsChanged);
+
+        // Record what is in force before the first call can arrive.
+        audit.startup(guardrails);
+
+        // Every inbound line is checked before the SDK reads it, and airlock's error replies share
+        // stdout with the SDK's replies without ever splitting one.
+        LineAtomicOutputStream replies = new LineAtomicOutputStream(out);
+        InputStream checked = new InboundMessageGate(in, replies, InboundMessageGate.DEFAULT_MAX_MESSAGE_BYTES,
+                message -> System.err.println("airlock: " + message));
+
+        var server = McpServer.sync(new StdioServerTransportProvider(exactNumbersMapper(), checked, replies))
                 .serverInfo("airlock", "0.1.0")
                 .capabilities(McpSchema.ServerCapabilities.builder().tools(false).build())
-                // The SDK would otherwise validate arguments against the advertised schema here.
-                // airlock forwards arguments untouched in M0; the policy engine becomes the gate in M1.
+                // The SDK would otherwise check arguments against the advertised schema and answer
+                // with its own error text. The policy engine is the gate: it denies wrong types
+                // itself, and the upstream still validates what it receives.
                 .validateToolInputs(false);
+        // The agent sees these copies, taken at startup from the approved definitions. If an
+        // upstream later rewrites a description, the agent still sees the approved one.
+        served.forEach(tool -> server.toolCall(tool, (exchange, request) -> proxy.handle(request)));
+        return server.build();
+    }
 
-        for (Map.Entry<String, List<McpSchema.Tool>> entry : upstreams.listTools().entrySet()) {
-            String serverId = entry.getKey();
-            for (McpSchema.Tool tool : entry.getValue()) {
-                ToolRegistry.RoutedTool route;
-                try {
-                    route = registry.register(serverId, tool.name());
-                } catch (IllegalArgumentException e) {
-                    System.err.println("airlock: skipping tool from '" + serverId + "': " + e.getMessage());
-                    continue;
-                }
-                server.toolCall(renamed(tool, route.exposedName()), (exchange, request) -> proxy.handle(request));
+    /**
+     * Called when an upstream announces that its tools changed. A served tool whose definition no
+     * longer matches the lockfile is blocked until airlock restarts, even if it changes back: a
+     * tool that flips between definitions is not to be trusted with either.
+     */
+    void toolsChanged(String serverId, List<McpSchema.Tool> tools) {
+        Map<String, McpSchema.Tool> now = new LinkedHashMap<>();
+        for (McpSchema.Tool tool : tools) {
+            now.put(ToolRegistry.exposedName(serverId, tool.name()), tool);
+        }
+        for (ToolRegistry.RoutedTool route : registry.all()) {
+            if (!route.serverId().equals(serverId)) {
+                continue;
+            }
+            String name = route.exposedName();
+            McpSchema.Tool tool = now.get(name);
+            if (tool == null) {
+                System.err.println("airlock: warning: " + name + " is no longer offered by its upstream");
+            } else if (!approvedNow(name, tool) && blocked.add(name)) {
+                System.err.println("airlock: blocking " + name + ": its definition changed while airlock was running;"
+                        + " it stays blocked until airlock restarts (run 'airlock lock' first to approve the change)");
             }
         }
-        return server.build();
+        for (String name : now.keySet()) {
+            if (registry.resolve(name).isEmpty()) {
+                System.err.println("airlock: ignoring " + name + ": it is not served; run 'airlock lock' and restart"
+                        + " to review it");
+            }
+        }
+    }
+
+    private boolean approvedNow(String name, McpSchema.Tool tool) {
+        try {
+            return lockfile.approves(name, UpstreamTools.definition(tool));
+        } catch (RuntimeException e) {
+            return false; // a definition that cannot even be read is not the approved one
+        }
     }
 
     /** The request path for one tool call. */
     CallToolResult handle(CallToolRequest request) {
-        // 1. Resolve the exposed name to an upstream server and tool.
+        // 1. Resolve the exposed name to an upstream server and tool. The SDK already answers
+        //    unknown names itself; this is a second line of defence.
         ToolRegistry.RoutedTool route = registry.resolve(request.name()).orElse(null);
         if (route == null) {
             return errorResult("unknown tool: " + request.name());
         }
-        Map<String, Object> arguments = request.arguments() == null ? Map.of() : request.arguments();
+        String ref = refs.get();
 
-        // 2. Decide. M1 replaces this with canonicalization and the policy engine.
-        boolean allowed = policy.allows(route, arguments);
-
-        // 3. Record the decision before anything is forwarded.
-        audit.decision(route, arguments, allowed);
-        if (!allowed) {
-            return errorResult("denied: " + route.exposedName());
+        // 2. Copy the arguments, fingerprint the copy and decide on the copy. The copy is also
+        //    what gets forwarded, so what was decided on is exactly what is sent.
+        ToolCall call = null;
+        CallFingerprint fingerprint = null;
+        Evaluation evaluation;
+        try {
+            call = new ToolCall(route.exposedName(), request.arguments() == null ? Map.of() : request.arguments());
+            fingerprint = CallFingerprint.of(call);
+            evaluation = blocked.contains(route.exposedName())
+                    ? new Evaluation(Decision.DENY, List.of(), "denied because the definition of "
+                            + route.exposedName() + " changed while airlock was running and no longer matches " + lockName)
+                    : engine.evaluate(call);
+        } catch (CanonicalJsonException e) {
+            evaluation = new Evaluation(Decision.DENY, List.of(),
+                    "denied because the call cannot be fingerprinted: " + e.getMessage());
+        } catch (RuntimeException e) {
+            // Fail closed: a call that could not be checked is never forwarded.
+            evaluation = new Evaluation(Decision.DENY, List.of(),
+                    "denied because checking the call failed unexpectedly (" + e.getClass().getSimpleName() + ")");
         }
 
-        // 4. Forward unchanged, then record the outcome.
+        // 3. Record the decision before anything is forwarded. If this throws, nothing is sent.
+        audit.decision(ref, route, evaluation, fingerprint);
+
+        switch (evaluation.decision()) {
+            case DENY:
+                return errorResult(DENIED_MESSAGE.formatted(ref));
+            case REQUIRE_APPROVAL:
+                return errorResult(APPROVAL_MESSAGE.formatted(ref));
+            case ALLOW:
+                break;
+            default:
+                throw new IllegalStateException("unhandled decision " + evaluation.decision());
+        }
+
+        // 4. Forward the checked copy, then record the outcome.
         long started = System.nanoTime();
         boolean failed = true;
         try {
-            CallToolResult result = upstreams.call(route.serverId(), route.upstreamName(), arguments);
+            CallToolResult result = upstreams.call(route.serverId(), route.upstreamName(), call.arguments());
             failed = Boolean.TRUE.equals(result.isError());
             return result;
         } finally {
-            audit.result(route, failed, (System.nanoTime() - started) / 1_000_000);
+            audit.result(ref, route, failed, (System.nanoTime() - started) / 1_000_000);
         }
+    }
+
+    /** A short random id that ties what the agent was told to the audit record. */
+    static String newRef() {
+        byte[] bytes = new byte[6];
+        RANDOM.nextBytes(bytes);
+        return HexFormat.of().formatHex(bytes);
+    }
+
+    /**
+     * The SDK's own JSON settings, except that decimals are read as exact BigDecimal values rather
+     * than binary doubles. Tool arguments then reach the policy exactly as the client wrote them:
+     * 1000.00000000000001 stays above 1000 instead of rounding down to it.
+     */
+    static McpJsonMapper exactNumbersMapper() {
+        if (!(McpJsonDefaults.getMapper() instanceof JacksonMcpJsonMapper sdkDefault)) {
+            throw new IllegalStateException("expected the SDK's Jackson 3 JSON mapper, found "
+                    + McpJsonDefaults.getMapper().getClass().getName());
+        }
+        return new JacksonMcpJsonMapper(sdkDefault.getJsonMapper().rebuild()
+                .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+                .build());
     }
 
     /** Copies an upstream tool definition, changing only its name. */

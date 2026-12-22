@@ -1,14 +1,22 @@
 package io.github.yineeng.airlock.proxy;
 
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
 /**
  * Top-level proxy configuration, read from YAML by {@link ConfigLoader}.
  *
+ * @param policy the policy file that decides every tool call. {@link ConfigLoader} resolves a
+ *     relative path against the directory of the config file, so the pair always travels together
  * @param upstreams the MCP servers airlock launches and fronts
  */
-public record AirlockConfig(List<Upstream> upstreams) {
+public record AirlockConfig(String policy, List<Upstream> upstreams) {
+
+    /** The policy file as a path. */
+    public Path policyFile() {
+        return Path.of(policy);
+    }
 
     /**
      * One upstream MCP server, launched as a subprocess speaking MCP over stdio.

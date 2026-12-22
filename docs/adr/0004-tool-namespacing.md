@@ -25,7 +25,7 @@ come from that set.
 - Names are readable to humans and to the agent, and policy rules can refer to them directly.
 - Long upstream tool names get 128 minus (id length + 2) characters.
 - The table is fixed for the life of the process. Upstream `tools/list_changed` notifications are
-  not relayed in v0.1.
+  not relayed in v0.1. Since M1 they are received and used to block changed tools (ADR 0009).
 
 ## Alternatives considered
 

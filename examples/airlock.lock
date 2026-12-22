@@ -1,0 +1,147 @@
+{
+  "version" : 1,
+  "tools" : {
+    "brokerage__get_balance" : {
+      "sha256" : "1e84a8f4d72b5d0b03981a65f0b6c54bc31ff12871c00de8883a06f416e13b65",
+      "definition" : {
+        "description" : "Get cash balance and positions for an account.",
+        "inputSchema" : {
+          "additionalProperties" : false,
+          "properties" : {
+            "account_id" : {
+              "description" : "Account identifier, e.g. ACC-1001",
+              "type" : "string"
+            }
+          },
+          "required" : [
+            "account_id"
+          ],
+          "type" : "object"
+        },
+        "name" : "get_balance"
+      }
+    },
+    "brokerage__place_order" : {
+      "sha256" : "283af25c6e7d57baf7bbe1368871e09df76f7b5d1da5124cd1e87ead8162709e",
+      "definition" : {
+        "description" : "Place a market or limit order. Fills immediately.",
+        "inputSchema" : {
+          "additionalProperties" : false,
+          "properties" : {
+            "account_id" : {
+              "type" : "string"
+            },
+            "dry_run" : {
+              "description" : "Return the effect without applying it",
+              "type" : "boolean"
+            },
+            "limit_price" : {
+              "description" : "Optional limit price in USD",
+              "type" : "number"
+            },
+            "quantity" : {
+              "minimum" : 1,
+              "type" : "integer"
+            },
+            "side" : {
+              "enum" : [
+                "BUY",
+                "SELL"
+              ],
+              "type" : "string"
+            },
+            "symbol" : {
+              "description" : "Ticker symbol, e.g. AAPL",
+              "type" : "string"
+            }
+          },
+          "required" : [
+            "account_id",
+            "symbol",
+            "side",
+            "quantity"
+          ],
+          "type" : "object"
+        },
+        "name" : "place_order"
+      }
+    },
+    "brokerage__transfer" : {
+      "sha256" : "54a4e065ce08c56506b6aea060c12b97c5e98b154fe86d0e42def2aaec565302",
+      "definition" : {
+        "description" : "Move cash between accounts.",
+        "inputSchema" : {
+          "additionalProperties" : false,
+          "properties" : {
+            "amount" : {
+              "description" : "Amount in USD, at most two decimal places",
+              "type" : "number"
+            },
+            "currency" : {
+              "enum" : [
+                "USD"
+              ],
+              "type" : "string"
+            },
+            "dry_run" : {
+              "description" : "Return the effect without applying it",
+              "type" : "boolean"
+            },
+            "from_account" : {
+              "type" : "string"
+            },
+            "memo" : {
+              "type" : "string"
+            },
+            "to_account" : {
+              "type" : "string"
+            }
+          },
+          "required" : [
+            "from_account",
+            "to_account",
+            "amount",
+            "currency"
+          ],
+          "type" : "object"
+        },
+        "name" : "transfer"
+      }
+    },
+    "brokerage__update_account" : {
+      "sha256" : "ae8127366f7bd418d666d09939f4f13b5c77c210ac2b61ddcb50024ae08cdb44",
+      "definition" : {
+        "description" : "Update an account's contact details.",
+        "inputSchema" : {
+          "additionalProperties" : false,
+          "properties" : {
+            "account_id" : {
+              "type" : "string"
+            },
+            "fields" : {
+              "additionalProperties" : false,
+              "properties" : {
+                "address" : {
+                  "type" : "string"
+                },
+                "email" : {
+                  "type" : "string"
+                },
+                "phone" : {
+                  "type" : "string"
+                }
+              },
+              "type" : "object"
+            }
+          },
+          "required" : [
+            "account_id",
+            "fields"
+          ],
+          "type" : "object"
+        },
+        "name" : "update_account"
+      }
+    }
+  }
+}
