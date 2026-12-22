@@ -31,6 +31,17 @@ public final class PolicyToolCheck {
      * @param source where the policy came from, used in the error message
      */
     public static void check(Policy policy, Map<String, Map<String, Object>> toolSchemas, String source) {
+        check(policy, toolSchemas, "offered by any upstream", source);
+    }
+
+    /**
+     * As {@link #check(Policy, Map, String)}, saying where the known tools came from when a rule
+     * names one that is not among them.
+     *
+     * @param toolsOrigin completes "tool 'x' is not ...", e.g. {@code "in airlock.lock"}
+     */
+    public static void check(Policy policy, Map<String, Map<String, Object>> toolSchemas, String toolsOrigin,
+            String source) {
         List<String> problems = new ArrayList<>();
         List<Rule> rules = policy.rules();
         for (int i = 0; i < rules.size(); i++) {
@@ -38,7 +49,7 @@ public final class PolicyToolCheck {
             String where = "rules[" + i + "] '" + rule.id() + "'";
             Map<String, Object> schema = toolSchemas.get(rule.tool());
             if (schema == null) {
-                problems.add(where + ": tool '" + rule.tool() + "' is not offered by any upstream");
+                problems.add(where + ": tool '" + rule.tool() + "' is not " + toolsOrigin);
                 continue;
             }
             Map<FieldPath, FieldSpec> fields = ToolSchema.fields(schema);

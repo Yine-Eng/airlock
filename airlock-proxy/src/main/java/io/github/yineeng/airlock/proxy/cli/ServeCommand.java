@@ -1,13 +1,12 @@
 package io.github.yineeng.airlock.proxy.cli;
 
-import io.github.yineeng.airlock.core.policy.Policy;
 import io.github.yineeng.airlock.core.policy.PolicyException;
-import io.github.yineeng.airlock.core.policy.PolicyLoader;
 import io.github.yineeng.airlock.proxy.AirlockConfig;
 import io.github.yineeng.airlock.proxy.AirlockProxy;
 import io.github.yineeng.airlock.proxy.AuditSink;
 import io.github.yineeng.airlock.proxy.ConfigLoader;
 import io.github.yineeng.airlock.proxy.EofSignalingInputStream;
+import io.github.yineeng.airlock.proxy.Guardrails;
 import io.github.yineeng.airlock.proxy.UpstreamConnections;
 import io.modelcontextprotocol.server.McpSyncServer;
 import java.io.InputStream;
@@ -41,11 +40,11 @@ final class ServeCommand implements Callable<Integer> {
             return 2;
         }
 
-        // Read the policy before launching anything, so a broken file fails fast.
-        Policy policy;
+        // Read the policy and lockfile before launching anything, so a broken file fails fast.
+        Guardrails guardrails;
         try {
-            policy = PolicyLoader.load(cfg.policyFile());
-        } catch (PolicyException e) {
+            guardrails = GuardrailFiles.guardrails(cfg.policyFile(), ConfigLoader.lockfileFor(config), config);
+        } catch (GuardrailFiles.Problem | ConfigLoader.ConfigException e) {
             System.err.println("airlock: " + e.getMessage());
             return 2;
         }
@@ -69,9 +68,9 @@ final class ServeCommand implements Callable<Integer> {
             Runtime.getRuntime().addShutdownHook(new Thread(upstreams::close, "airlock-shutdown"));
             McpSyncServer server;
             try {
-                server = AirlockProxy.start(upstreams, policy, cfg.policy(), AuditSink.stderr(), rpcIn, rpcOut);
+                server = AirlockProxy.start(upstreams, guardrails, AuditSink.stderr(), rpcIn, rpcOut);
             } catch (PolicyException e) {
-                // The policy does not fit the upstream tools. Closing the upstreams stops them.
+                // The policy does not fit the approved tools. Closing the upstreams stops them.
                 System.err.println("airlock: " + e.getMessage());
                 return 2;
             }

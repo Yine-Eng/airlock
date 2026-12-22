@@ -33,7 +33,8 @@ import org.junit.jupiter.api.io.TempDir;
  * The shipped example policy ({@code examples/policy.yaml}) enforced by the real proxy process in
  * front of the real mock brokerage, driven by the SDK client like an agent would.
  *
- * <p>Starting at all proves the example policy fits the brokerage's tools. Only
+ * <p>Starting at all proves the example policy fits the brokerage's tools as approved by the
+ * example lockfile, and every call reaching the brokerage proves the lockfile still matches it. Only
  * {@link #smallTransferIsAllowedAndMovesMoney} changes balances, and only ACC-1002 and ACC-2001;
  * every other test checks that ACC-1001 still holds its starting 25000.00.
  */
@@ -65,6 +66,9 @@ class PolicyEnforcementE2ETest {
                     args: ['%s', '%s']
                 """.formatted(examplePolicy.toString().replace('\\', '/'), JAVA.replace('\\', '/'), argFileRef,
                 MockBrokerageServer.class.getName()));
+
+        // The committed example lockfile, so these tests also prove it still matches the brokerage.
+        Files.copy(Path.of("..", "examples", "airlock.lock"), dir.resolve("airlock.lock"));
 
         var transport = new StdioClientTransport(ServerParameters.builder(JAVA)
                 .args(argFileRef, AirlockCli.class.getName(), "serve", "--config", config.toString())

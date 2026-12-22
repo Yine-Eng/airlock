@@ -90,6 +90,23 @@ public final class ConfigLoader {
         }
     }
 
+    /**
+     * The lockfile that belongs to a config file: same directory, same base name, {@code .lock}
+     * extension. {@code deploy/airlock.yaml} pairs with {@code deploy/airlock.lock}, so several
+     * configs can share a directory without sharing a lockfile.
+     */
+    public static Path lockfileFor(Path configFile) {
+        Path absolute = configFile.toAbsolutePath().normalize();
+        String name = absolute.getFileName().toString();
+        int dot = name.lastIndexOf('.');
+        String base = dot > 0 ? name.substring(0, dot) : name;
+        Path lockfile = absolute.resolveSibling(base + ".lock");
+        if (lockfile.equals(absolute)) {
+            throw new ConfigException("the config file must not be named *.lock: " + configFile);
+        }
+        return lockfile;
+    }
+
     /** Invalid or unreadable configuration. */
     public static final class ConfigException extends RuntimeException {
 

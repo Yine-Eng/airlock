@@ -14,6 +14,13 @@ import io.github.yineeng.airlock.core.policy.Evaluation;
 public interface AuditSink {
 
     /**
+     * Recorded once, after the startup checks pass and before any call is served: which policy and
+     * lockfile are in force, by the fingerprint of their bytes. If either file is swapped, the log
+     * shows from which start on.
+     */
+    void startup(Guardrails guardrails);
+
+    /**
      * Recorded for every call before anything is forwarded. If recording fails, the call is not
      * forwarded.
      *
@@ -29,6 +36,11 @@ public interface AuditSink {
     static AuditSink stderr() {
         return new AuditSink() {
             @Override
+            public void startup(Guardrails guardrails) {
+                System.err.println(startupLine(guardrails));
+            }
+
+            @Override
             public void decision(String ref, ToolRegistry.RoutedTool tool, Evaluation evaluation,
                     CallFingerprint fingerprint) {
                 System.err.println(decisionLine(ref, tool, evaluation, fingerprint));
@@ -40,6 +52,16 @@ public interface AuditSink {
                         ref, tool.exposedName(), error, latencyMillis);
             }
         };
+    }
+
+    /**
+     * The startup record, e.g. {@code airlock: startup policy=/srv/policy.yaml policySha256=...
+     * lockfile=/srv/airlock.lock lockfileSha256=...}.
+     */
+    static String startupLine(Guardrails guardrails) {
+        return "airlock: startup policy=%s policySha256=%s lockfile=%s lockfileSha256=%s".formatted(
+                guardrails.policyFile(), guardrails.policySha256(),
+                guardrails.lockfileFile(), guardrails.lockfileSha256());
     }
 
     /**

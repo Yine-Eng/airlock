@@ -2,10 +2,13 @@ package io.github.yineeng.airlock.proxy;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.github.yineeng.airlock.core.lock.ToolLockfile;
 import io.github.yineeng.airlock.core.policy.CallFingerprint;
 import io.github.yineeng.airlock.core.policy.Decision;
 import io.github.yineeng.airlock.core.policy.Evaluation;
+import io.github.yineeng.airlock.core.policy.Policy;
 import io.github.yineeng.airlock.core.policy.ToolCall;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -50,5 +53,15 @@ class AuditSinkTest {
 
         assertThat(line).doesNotContain("\n", "\r")
                 .endsWith(" reason=\"a \\\"quoted\\\"\\nsecond line\\r\\\\end\"");
+    }
+
+    @Test
+    void startupLineNamesBothFilesAndTheFingerprintsOfTheirBytes() {
+        Guardrails guardrails = new Guardrails(Path.of("/srv/policy.yaml"), "a".repeat(64),
+                new Policy(1, List.of()), Path.of("/srv/airlock.lock"), "b".repeat(64), ToolLockfile.of(Map.of()));
+
+        assertThat(AuditSink.startupLine(guardrails)).isEqualTo("airlock: startup policy=" + Path.of("/srv/policy.yaml")
+                + " policySha256=" + "a".repeat(64) + " lockfile=" + Path.of("/srv/airlock.lock")
+                + " lockfileSha256=" + "b".repeat(64));
     }
 }

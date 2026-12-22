@@ -76,7 +76,7 @@ public final class PolicyLoader {
      *
      * @param source where the text came from, used in error messages
      */
-    static Policy parse(String yaml, String source) {
+    public static Policy parse(String yaml, String source) {
         JsonNode root;
         try {
             root = YAML.readTree(yaml);

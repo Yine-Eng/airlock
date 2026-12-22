@@ -73,6 +73,7 @@ class ProxyPassThroughE2ETest {
                     args: ['%s', '%s']
                 """.formatted(JAVA.replace('\\', '/'), argFileRef, MockBrokerageServer.class.getName()));
 
+        TestLock.lock(config);
         proxy = connect(argFileRef, AirlockCli.class.getName(), "serve", "--config", config.toString());
         direct = connect(argFileRef, MockBrokerageServer.class.getName());
     }

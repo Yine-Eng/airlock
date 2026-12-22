@@ -2,10 +2,7 @@ package io.github.yineeng.airlock.core.policy;
 
 import io.github.yineeng.airlock.core.canonical.CanonicalJson;
 import io.github.yineeng.airlock.core.canonical.CanonicalJsonException;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
-import java.util.HexFormat;
+import io.github.yineeng.airlock.core.canonical.Sha256;
 import java.util.Map;
 import java.util.Objects;
 
@@ -46,15 +43,6 @@ public record CallFingerprint(String canonicalJson, String sha256) {
                 "format", FORMAT,
                 "tool", call.tool(),
                 "arguments", call.arguments()));
-        return new CallFingerprint(canonical, sha256(canonical));
-    }
-
-    private static String sha256(String text) {
-        try {
-            byte[] hash = MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8));
-            return HexFormat.of().formatHex(hash);
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("every Java runtime provides SHA-256", e);
-        }
+        return new CallFingerprint(canonical, Sha256.hex(canonical));
     }
 }

@@ -167,4 +167,22 @@ class ConfigLoaderTest {
                 .isInstanceOf(ConfigLoader.ConfigException.class)
                 .hasMessageContaining("policy is not a valid path");
     }
+
+    @Test
+    void theLockfileSitsNextToTheConfigWithTheSameBaseName() {
+        Path deploy = dir.resolve("deploy");
+
+        assertThat(ConfigLoader.lockfileFor(deploy.resolve("airlock.yaml"))).isEqualTo(deploy.resolve("airlock.lock").toAbsolutePath());
+        assertThat(ConfigLoader.lockfileFor(deploy.resolve("prod.yml"))).isEqualTo(deploy.resolve("prod.lock").toAbsolutePath());
+        assertThat(ConfigLoader.lockfileFor(deploy.resolve("airlock"))).isEqualTo(deploy.resolve("airlock.lock").toAbsolutePath());
+        assertThat(ConfigLoader.lockfileFor(deploy.resolve(".airlock"))).isEqualTo(deploy.resolve(".airlock.lock").toAbsolutePath());
+        assertThat(ConfigLoader.lockfileFor(deploy.resolve("v1.2.yaml"))).isEqualTo(deploy.resolve("v1.2.lock").toAbsolutePath());
+    }
+
+    @Test
+    void aConfigNamedLikeALockfileIsRejectedRatherThanOverwritten() {
+        assertThatThrownBy(() -> ConfigLoader.lockfileFor(dir.resolve("airlock.lock")))
+                .isInstanceOf(ConfigLoader.ConfigException.class)
+                .hasMessageContaining("must not be named *.lock");
+    }
 }

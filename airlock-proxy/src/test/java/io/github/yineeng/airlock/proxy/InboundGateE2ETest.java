@@ -61,6 +61,7 @@ class InboundGateE2ETest {
                     args: ['%s', '%s']
                 """.formatted(JAVA.replace('\\', '/'), argFileRef, MockBrokerageServer.class.getName()));
 
+        TestLock.lock(config);
         stderr = dir.resolve("airlock-stderr.log");
         airlock = new ProcessBuilder(JAVA, argFileRef, AirlockCli.class.getName(), "serve", "--config", config.toString())
                 .redirectError(stderr.toFile())

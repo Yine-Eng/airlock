@@ -139,6 +139,19 @@ class PolicyToolCheckTest {
     }
 
     @Test
+    void saysWhereTheKnownToolsCameFrom() {
+        Policy policy = PolicyLoader.parse("""
+                version: 1
+                rules:
+                  - { id: new-tool, tool: brokerage__withdraw, decision: deny }
+                """, "test.yaml");
+
+        assertThatThrownBy(() -> PolicyToolCheck.check(policy, BROKERAGE, "in airlock.lock", "test.yaml"))
+                .isInstanceOf(PolicyException.class)
+                .hasMessage("invalid policy test.yaml:\n  - rules[0] 'new-tool': tool 'brokerage__withdraw' is not in airlock.lock");
+    }
+
+    @Test
     void rejectsAFieldTheToolDoesNotHaveAndListsTheRealOnes() {
         assertThat(problems(transfer("ammount", "{ gt: 1000 }"))).containsExactly(
                 "rules[0] 'r1': when.ammount: brokerage__transfer has no field 'ammount' "

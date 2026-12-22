@@ -15,7 +15,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 /**
  * {@code airlock serve} refuses to start, with exit code 2 and every problem listed, when there is
- * no usable policy or the policy does not fit the upstream tools. It never serves in that state.
+ * no usable policy or the policy does not fit the approved upstream tools. It never serves in that state.
  */
 class StartupPolicyCheckE2ETest {
 
@@ -48,11 +48,13 @@ class StartupPolicyCheckE2ETest {
                       ammount: { lte: 1000 }
                 """);
 
+        Files.copy(Path.of("..", "examples", "airlock.lock"), dir.resolve("airlock.lock"));
+
         Result result = serve(config("policy: policy.yaml\n"));
 
         assertThat(result.exitCode).isEqualTo(2);
         assertThat(result.stderr)
-                .contains("rules[0] 'typo-tool': tool 'brokerage__trasfer' is not offered by any upstream")
+                .contains("rules[0] 'typo-tool': tool 'brokerage__trasfer' is not in airlock.lock")
                 .contains("rules[1] 'typo-field': when.ammount: brokerage__transfer has no field 'ammount' (fields: "
                         + "amount, currency, dry_run, from_account, memo, to_account)")
                 .doesNotContain("serving");

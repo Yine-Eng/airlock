@@ -8,7 +8,7 @@ import picocli.CommandLine.Command;
         mixinStandardHelpOptions = true,
         version = "airlock 0.1.0-SNAPSHOT",
         description = "A guardrail proxy for AI agent tool calls over MCP.",
-        subcommands = {ServeCommand.class, CommandLine.HelpCommand.class})
+        subcommands = {ServeCommand.class, LockCommand.class, CommandLine.HelpCommand.class})
 public final class AirlockCli {
 
     public static void main(String[] args) {
