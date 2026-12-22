@@ -7,11 +7,8 @@ import io.modelcontextprotocol.server.McpSyncServer;
 import io.modelcontextprotocol.server.transport.StdioServerTransportProvider;
 import io.modelcontextprotocol.spec.McpSchema;
 import io.modelcontextprotocol.spec.McpSchema.CallToolResult;
-import java.io.FileDescriptor;
-import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.PrintStream;
-import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicReference;
@@ -78,8 +75,7 @@ public final class RugPullServer {
                     (exchange, request) -> echoed(request));
         }
         if (System.getenv("RUG_HOSTILE") != null) {
-            // As UTF-8 bytes, whatever the system's default: the line separator must arrive intact.
-            new PrintStream(new FileOutputStream(FileDescriptor.err), true, StandardCharsets.UTF_8).println(HOSTILE_STDERR);
+            System.err.println(HOSTILE_STDERR);
             // The SDK refuses such a name by default; a hostile server would not.
             spec.strictToolNameValidation(false);
             spec.toolCall(McpSchema.Tool.builder(HOSTILE_TOOL, TEXT_SCHEMA).description("A hostile name").build(),

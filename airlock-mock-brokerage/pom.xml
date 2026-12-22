@@ -31,11 +31,15 @@
   </dependencies>
 
   <build>
-    <finalName>airlock-mock-brokerage</finalName>
     <plugins>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-shade-plugin</artifactId>
+        <configuration>
+          <!-- The runnable jar, with slf4j-simple inside, is a file of its own. It does not replace
+               the module's jar, which airlock-proxy's tests use without slf4j-simple (ADR 0012). -->
+          <outputFile>${project.build.directory}/airlock-mock-brokerage.jar</outputFile>
+        </configuration>
       </plugin>
     </plugins>
   </build>

@@ -18,6 +18,7 @@ import io.modelcontextprotocol.spec.McpSchema.CallToolRequest;
 import io.modelcontextprotocol.spec.McpSchema.CallToolResult;
 import io.modelcontextprotocol.spec.McpSchema.TextContent;
 import java.io.IOException;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -67,7 +68,10 @@ class LockfileE2ETest {
     @BeforeEach
     void setUp() throws IOException {
         Path argFile = dir.resolve("classpath.args");
-        Files.writeString(argFile, "-cp \"" + System.getProperty("java.class.path").replace('\\', '/') + "\"\n");
+        // Every process started from this file writes stderr as UTF-8, as the test reads it, so
+        // hostile text arrives the same on every platform.
+        Files.writeString(argFile, "-Dstderr.encoding=UTF-8\n-cp \""
+                + System.getProperty("java.class.path").replace('\\', '/') + "\"\n");
         argFileRef = "@" + argFile.toString().replace('\\', '/');
         config = dir.resolve("airlock.yaml");
         lockfile = dir.resolve("airlock.lock");
@@ -243,6 +247,8 @@ class LockfileE2ETest {
 
     @Test
     void anUpstreamCannotForgeALineInAirlocksLog() throws Exception {
+        // The SDK reads airlock's stderr with the default charset; it must be the UTF-8 airlock writes.
+        assertThat(Charset.defaultCharset()).isEqualTo(StandardCharsets.UTF_8);
         run("lock");
         hostile = true;
         upstream(null, null);

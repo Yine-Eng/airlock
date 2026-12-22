@@ -60,7 +60,10 @@ class ApprovalE2ETest {
     @BeforeAll
     static void startProxy() throws IOException {
         Path argFile = dir.resolve("classpath.args");
-        Files.writeString(argFile, "-cp \"" + System.getProperty("java.class.path").replace('\\', '/') + "\"\n");
+        // Every process started from this file writes stderr as UTF-8, as the test reads it, so
+        // hostile text arrives the same on every platform.
+        Files.writeString(argFile, "-Dstderr.encoding=UTF-8\n-cp \""
+                + System.getProperty("java.class.path").replace('\\', '/') + "\"\n");
         String argFileRef = "@" + argFile.toString().replace('\\', '/');
 
         Path examplePolicy = Path.of("..", "examples", "policy.yaml").toAbsolutePath().normalize();
