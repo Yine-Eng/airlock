@@ -78,7 +78,9 @@ public interface AuditSink {
      * One decision as a single line, e.g. {@code airlock: decision ref=3f9c2a71b04e
      * tool=brokerage__transfer decision=deny rules=huge-transfers sha256=... reason="denied by
      * rule huge-transfers"}. A call that needs approval also says what became of it:
-     * {@code approval=held} (held for the first time), {@code approval=waiting} (still held),
+     * {@code approval=held} (held for the first time), {@code approval=held replaces=2bb1f4d10a43}
+     * (held again under a new ref, because the decision on the old one can never count),
+     * {@code approval=waiting} (still held),
      * {@code approval=approved by="sampson"}, {@code approval=rejected by="sampson"} or
      * {@code approval=full} (too many calls waiting).
      */
@@ -88,7 +90,8 @@ public interface AuditSink {
         String sha256 = fingerprint == null ? "-" : fingerprint.sha256();
         String approvalPart = switch (approval) {
             case null -> "";
-            case ApprovalDesk.Held held -> held.isNew() ? " approval=held" : " approval=waiting";
+            case ApprovalDesk.Held held -> !held.isNew() ? " approval=waiting"
+                    : held.replaces() == null ? " approval=held" : " approval=held replaces=" + held.replaces();
             case ApprovalDesk.Approved approved -> " approval=approved by=\"" + quoted(approved.decision().decidedBy()) + "\"";
             case ApprovalDesk.Rejected rejected -> " approval=rejected by=\"" + quoted(rejected.decision().decidedBy()) + "\"";
             case ApprovalDesk.Full full -> " approval=full";

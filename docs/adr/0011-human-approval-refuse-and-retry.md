@@ -29,6 +29,18 @@ the agent to make exactly the same call again once approved. airlock never keeps
   that fingerprint, once, and is then used up; the same call again is held anew.
 - A rejected call is refused until its request expires. At most 100 calls are held at once; past
   that, a call that needs approval is refused.
+- **A decision that can never count is not left blocking the call.** airlock cannot delete a
+  decision file and a person cannot replace one, so such a decision would block its ref until the
+  request expired. When the agent asks again, the call is instead held again under a new ref, in a
+  new request file that names the old ref (`"replaces"`), with a fresh `request_ttl`; `airlock
+  pending` lists it as a new call and shows the ref it replaces. This happens when the approval
+  expired unused, is dated before the call was held, is for a different call or ref, or the file was
+  read but is not a valid decision. The new request file is written before the old one is deleted:
+  if that fails, the call is denied and stays held under its old ref. The call keeps its place, so
+  this works even when 100 calls are held.
+- A decision that may still count later leaves the call under its ref, with a warning: a file that
+  cannot be opened right now (a permission or I/O error), or an approval dated in the future (a
+  clock behind the approver's). A rejection, or an approval that still counts, is never replaced.
 - If a call cannot be held for any reason, it is denied. The decision record is written before an
   approved call is forwarded; if writing it fails, the call is not made and the approval is spent.
 
@@ -45,14 +57,15 @@ the agent to make exactly the same call again once approved. airlock never keeps
 
 **What you see is what you approve.** `airlock approve` computes the decision's fingerprint again
 from the call text it showed, not from the fingerprint written next to it. A request file rewritten
-to show a different call yields an approval for that different call, which airlock ignores with a
-warning; the real call stays held.
+to show a different call yields an approval for that different call, which can never count: the
+real call is held again under a new ref, for a person to look at again.
 
 **Time.** How long a call has waited is measured on the monotonic clock (`System.nanoTime`), which
 changing the system time does not affect. Files carry UTC times (`2026-12-22T10:15:30Z`). An
-approval dated before the call was held, or in the future, is ignored, and one older than
-`approval_ttl` has expired. Both limits are set in `airlock.yaml` under `approvals:` (defaults 1h
-and 15m, each between 1 minute and 24 hours, the approval no longer than the request).
+approval dated before the call was held can never count; one dated in the future is ignored until
+that time; one older than `approval_ttl` has expired. Both limits are set in `airlock.yaml` under
+`approvals:` (defaults 1h and 15m, each between 1 minute and 24 hours, the approval no longer than
+the request).
 
 **The command line first.** `airlock pending`, `approve` and `reject` work on the folder:
 
@@ -76,8 +89,12 @@ and 15m, each between 1 minute and 24 hours, the approval no longer than the req
 - On a single user account (airlock run as yourself), the folder cannot protect anything: anything
   running as you can write a decision. airlock says so at startup. See
   [docs/security.md](../security.md).
-- Decision files are never deleted by airlock, which cannot write their folder. They are small,
-  one per decision; a prune command can come later.
+- Decision files are never deleted by airlock, which cannot write their folder, and never
+  replaced: every decision stays on record, including one that never counted. They are small, one
+  per decision; a prune command can come later.
+- A call held again gets a fresh `request_ttl`. A call can therefore wait longer than one
+  `request_ttl` in total, but only if a decision file is written for it each time, which airlock
+  cannot do: the agent cannot extend it by asking again.
 
 ## Alternatives considered
 

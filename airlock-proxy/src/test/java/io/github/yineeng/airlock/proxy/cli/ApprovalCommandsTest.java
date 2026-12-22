@@ -111,6 +111,24 @@ class ApprovalCommandsTest {
         assertThat(out()).contains("ref:       000000000001");
     }
 
+    @Test
+    void pendingShowsWhichRefACallHeldAgainReplacesAndItCanBeApproved() throws IOException {
+        HeldCall first = hold(TRANSFER_5000, "3f9c2a71b04e");
+        // A decision that can never count (it is for another call): the desk holds the call again.
+        Files.writeString(decision("3f9c2a71b04e"), new ApprovalDecision(first.ref(), transfer(1).sha256(),
+                ApprovalDecision.Verdict.APPROVE, first.requestedAt(), "mallory").toJson());
+        assertThat(desk.hold(TRANSFER_5000, () -> "4a4a4a4a4a4a"))
+                .isEqualTo(new ApprovalDesk.Held("4a4a4a4a4a4a", true, "3f9c2a71b04e"));
+
+        run(null, "pending", "--config", config.toString());
+
+        assertThat(out()).contains("  ref:       4a4a4a4a4a4a\n", "\n  airlock:   " + first.instance() + "\n"
+                + "  replaces:  3f9c2a71b04e (its decision can no longer count)\n  arguments:\n")
+                .doesNotContain("ref:       3f9c2a71b04e");
+        assertThat(run(typing("4a4a4a4a4a4a"), "approve", "--config", config.toString(), "4a4a4a4a4a4a")).isZero();
+        assertThat(desk.hold(TRANSFER_5000, () -> "000000000009")).isInstanceOf(ApprovalDesk.Approved.class);
+    }
+
     // ---- approve -------------------------------------------------------------------------------
 
     @Test

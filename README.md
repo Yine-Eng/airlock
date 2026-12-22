@@ -196,8 +196,12 @@ approvals:
 
 Both are optional; the values above are the defaults. Write whole minutes or hours (`15m`, `2h`),
 between 1 minute and 24 hours, with `approval_ttl` no longer than `request_ttl`. How long a call
-has waited is measured on a clock that changing the system time does not affect. An approval dated
-before the call was held, or in the future, is ignored.
+has waited is measured on a clock that changing the system time does not affect.
+
+If an approval expires before the agent uses it, the agent's next call is held again under a new
+reference, which `pending` shows with a `replaces:` line naming the old one; approve the new one.
+The same happens with a decision that can never count, such as one dated before the call was held
+or written for a different call. An approval dated in the future is ignored until that time.
 
 Held calls live in the memory of the airlock process that holds them. If airlock restarts, they
 are forgotten and the agent's next call is held anew, under a new reference. Their request files

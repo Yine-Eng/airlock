@@ -72,6 +72,9 @@ class AuditSinkTest {
 
         assertThat(AuditSink.decisionLine("r", TRANSFER, approval, null, new ApprovalDesk.Held("r", true)))
                 .endsWith(" sha256=- approval=held reason=\"approval required by rule large\"");
+        assertThat(AuditSink.decisionLine("r", TRANSFER, approval, null,
+                new ApprovalDesk.Held("3f9c2a71b04e", true, "2bb1f4d10a43")))
+                .endsWith(" sha256=- approval=held replaces=2bb1f4d10a43 reason=\"approval required by rule large\"");
         assertThat(AuditSink.decisionLine("r", TRANSFER, approval, null, new ApprovalDesk.Held("r", false)))
                 .contains(" approval=waiting reason=");
         assertThat(AuditSink.decisionLine("r", TRANSFER, approval, null, new ApprovalDesk.Approved("r", approved)))

@@ -3,6 +3,7 @@ package io.github.yineeng.airlock.core.approval;
 import io.github.yineeng.airlock.core.io.AtomicFiles;
 import io.github.yineeng.airlock.core.policy.CallFingerprint;
 import java.io.IOException;
+import java.nio.charset.CharacterCodingException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
@@ -14,7 +15,6 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
@@ -44,7 +44,15 @@ import java.util.regex.Pattern;
  *   <li>it has not been used: using it forgets the held call, so the same call again is held anew
  *       and needs a new approval.</li>
  * </ul>
- * What this process holds lives in its memory, so nothing survives a restart.
+ *
+ * <p>A decision that can never count (an approval that expired unused, one dated before the call
+ * was held, one for a different call or ref, or a file that is not a valid decision) would block
+ * its ref for good: airlock cannot delete it, and a person cannot replace it. The call is then held
+ * again under a new ref, in a new request file that names the old ref, with a fresh request
+ * lifetime. A decision that may still count later (a file that cannot be opened right now, or an
+ * approval dated in the future) leaves the call under its ref.
+ *
+ * <p>What this process holds lives in its memory, so nothing survives a restart.
  */
 public final class ApprovalDesk {
 
@@ -58,8 +66,16 @@ public final class ApprovalDesk {
     public sealed interface Outcome permits Held, Approved, Rejected, Full {
     }
 
-    /** The call is waiting for a person. {@code isNew} is false if it was already waiting. */
-    public record Held(String ref, boolean isNew) implements Outcome {
+    /**
+     * The call is waiting for a person. {@code isNew} is false if it was already waiting under this
+     * ref. {@code replaces} is the ref it waited under before, if a decision on that one could never
+     * count; otherwise null.
+     */
+    public record Held(String ref, boolean isNew, String replaces) implements Outcome {
+
+        public Held(String ref, boolean isNew) {
+            this(ref, isNew, null);
+        }
     }
 
     /** A person approved exactly this call; it may go through now, once. */
@@ -75,6 +91,25 @@ public final class ApprovalDesk {
     }
 
     private record Entry(HeldCall call, long heldAtNanos) {
+    }
+
+    /** What reading a ref's decision file found. */
+    private sealed interface DecisionFile {
+    }
+
+    /** No decision yet. */
+    private record NoDecision() implements DecisionFile {
+    }
+
+    /** The file exists but cannot be opened now; that may change. */
+    private record Unopenable() implements DecisionFile {
+    }
+
+    /** The file was read, but it is not a valid decision; it never will be. */
+    private record Invalid(String problems) implements DecisionFile {
+    }
+
+    private record Found(ApprovalDecision decision) implements DecisionFile {
     }
 
     private final Path requests;
@@ -156,19 +191,25 @@ public final class ApprovalDesk {
         }
 
         String ref = entry.call().ref();
-        Optional<ApprovalDecision> found = readDecision(ref);
-        if (found.isEmpty()) {
-            return new Held(ref, false);
+        ApprovalDecision decision;
+        switch (readDecision(ref)) {
+            case NoDecision none -> {
+                return new Held(ref, false);
+            }
+            case Unopenable unopenable -> {
+                return new Held(ref, false); // reported by readDecision; it may open next time
+            }
+            case Invalid invalid -> {
+                return holdAgain(fingerprint, entry, newRef, "its decision file is not valid: " + invalid.problems());
+            }
+            case Found found -> decision = found.decision();
         }
-        ApprovalDecision decision = found.get();
         if (!decision.ref().equals(ref)) {
-            warnings.accept("ignoring the decision in " + decisionFile(ref) + ": it names ref " + decision.ref());
-            return new Held(ref, false);
+            return holdAgain(fingerprint, entry, newRef, "its decision file names ref " + decision.ref());
         }
         if (!decision.sha256().equals(sha256)) {
-            warnings.accept("ignoring the decision for ref " + ref + ": it is for a different call than the one"
-                    + " held (was " + requestFile(ref) + " changed?)");
-            return new Held(ref, false);
+            return holdAgain(fingerprint, entry, newRef, "its decision is for a different call than the one held (was "
+                    + requestFile(ref) + " changed?)");
         }
         if (decision.verdict() == ApprovalDecision.Verdict.REJECT) {
             return new Rejected(ref, decision);
@@ -176,27 +217,45 @@ public final class ApprovalDesk {
 
         Instant now = clock.instant();
         if (decision.decidedAt().isBefore(entry.call().requestedAt())) {
-            warnings.accept("ignoring the approval for ref " + ref + ": it is dated before the call was held");
-            return new Held(ref, false);
+            return holdAgain(fingerprint, entry, newRef, "its approval is dated before the call was held");
         }
         if (decision.decidedAt().isAfter(now)) {
-            warnings.accept("ignoring the approval for ref " + ref + ": it is dated in the future");
+            warnings.accept("ignoring the approval for ref " + ref + " for now: it is dated in the future");
             return new Held(ref, false);
         }
         Instant approvalExpiry = decision.decidedAt().plus(settings.approvalTtl());
         if (!now.isBefore(approvalExpiry)) {
-            warnings.accept("the approval for ref " + ref + " expired at " + approvalExpiry
-                    + "; the call is still held and can be approved again");
-            return new Held(ref, false);
+            return holdAgain(fingerprint, entry, newRef, "its approval expired at " + approvalExpiry + " unused");
         }
         forget(sha256, entry);
         return new Approved(ref, decision);
     }
 
-    private Outcome holdNew(CallFingerprint fingerprint, String ref) throws IOException {
-        if (!REF.matcher(Objects.requireNonNull(ref, "ref")).matches()) {
-            throw new IllegalArgumentException("a ref must be 12 lowercase hex digits: " + ref);
+    /**
+     * Holds a call again under a fresh ref, because the decision on its current ref can never count.
+     * It keeps its place: this works even when {@link #MAX_HELD} calls are held. The new request
+     * file is written before the old one is deleted; if writing fails, the call stays held under
+     * its old ref.
+     *
+     * @throws IOException if the new request file cannot be written
+     */
+    private Outcome holdAgain(CallFingerprint fingerprint, Entry entry, Supplier<String> newRef, String why)
+            throws IOException {
+        String oldRef = entry.call().ref();
+        String ref = requireRef(newRef.get());
+        if (ref.equals(oldRef)) {
+            throw new IllegalArgumentException("a call held again needs a new ref, not " + ref);
         }
+        HeldCall call = HeldCall.of(ref, instance, fingerprint, clock.instant(), settings.requestTtl(), oldRef);
+        AtomicFiles.writeString(requestFile(ref), call.toJson());
+        held.put(fingerprint.sha256(), new Entry(call, nanoTime.getAsLong()));
+        deleteRequestFile(oldRef);
+        warnings.accept("the call held as ref " + oldRef + " is held again as ref " + ref + ": " + why);
+        return new Held(ref, true, oldRef);
+    }
+
+    private Outcome holdNew(CallFingerprint fingerprint, String ref) throws IOException {
+        requireRef(ref);
         if (held.size() >= MAX_HELD) {
             forgetExpired();
             if (held.size() >= MAX_HELD) {
@@ -208,6 +267,13 @@ public final class ApprovalDesk {
         AtomicFiles.writeString(requestFile(ref), call.toJson());
         held.put(fingerprint.sha256(), new Entry(call, nanoTime.getAsLong()));
         return new Held(ref, true);
+    }
+
+    private static String requireRef(String ref) {
+        if (!REF.matcher(Objects.requireNonNull(ref, "ref")).matches()) {
+            throw new IllegalArgumentException("a ref must be 12 lowercase hex digits: " + ref);
+        }
+        return ref;
     }
 
     private boolean expired(Entry entry) {
@@ -239,23 +305,24 @@ public final class ApprovalDesk {
         }
     }
 
-    /** The decision for a ref, if a readable one exists. Unreadable decisions are reported and ignored. */
-    private Optional<ApprovalDecision> readDecision(String ref) {
+    /** The decision for a ref. A file that cannot be opened is reported here. */
+    private DecisionFile readDecision(String ref) {
         Path file = decisionFile(ref);
         String json;
         try {
             json = Files.readString(file);
         } catch (NoSuchFileException e) {
-            return Optional.empty();
+            return new NoDecision();
+        } catch (CharacterCodingException e) {
+            return new Invalid("not valid UTF-8"); // read, and it never will be valid
         } catch (IOException e) {
-            warnings.accept("ignoring " + file + ": cannot read it (" + e.getClass().getSimpleName() + ")");
-            return Optional.empty();
+            warnings.accept("ignoring " + file + " for now: cannot read it (" + e.getClass().getSimpleName() + ")");
+            return new Unopenable();
         }
         try {
-            return Optional.of(ApprovalDecision.parse(json, file.toString()));
+            return new Found(ApprovalDecision.parse(json, file.toString()));
         } catch (ApprovalFileException e) {
-            warnings.accept("ignoring " + e.getMessage().replace("\n", " "));
-            return Optional.empty();
+            return new Invalid(String.join("; ", e.problems()));
         }
     }
 

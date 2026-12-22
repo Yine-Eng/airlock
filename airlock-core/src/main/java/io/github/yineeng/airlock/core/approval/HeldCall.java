@@ -28,12 +28,16 @@ import tools.jackson.core.JacksonException;
  * @param sha256 the call's fingerprint, the SHA-256 of {@code call}
  * @param requestedAt when the call was first held
  * @param expiresAt when the call stops waiting for a decision
+ * @param replaces the ref this call was held under before, if a decision on that ref could never
+ *     count (for example, its approval expired unused); null for a call held for the first time
  */
-public record HeldCall(String ref, String instance, String call, String sha256, Instant requestedAt, Instant expiresAt) {
+public record HeldCall(String ref, String instance, String call, String sha256, Instant requestedAt, Instant expiresAt,
+        String replaces) {
 
     static final int VERSION = 1;
 
     private static final Set<String> KEYS = Set.of("version", "ref", "instance", "call", "sha256", "requested_at", "expires_at");
+    private static final Set<String> OPTIONAL_KEYS = Set.of("replaces");
     private static final Pattern PLAIN_NAME = Pattern.compile("[A-Za-z0-9_.-]{1,128}");
     private static final Set<String> CALL_KEYS = Set.of("arguments", "format", "tool");
 
@@ -46,9 +50,21 @@ public record HeldCall(String ref, String instance, String call, String sha256, 
         Objects.requireNonNull(expiresAt, "expiresAt");
     }
 
+    /** A call held for the first time. */
+    public HeldCall(String ref, String instance, String call, String sha256, Instant requestedAt, Instant expiresAt) {
+        this(ref, instance, call, sha256, requestedAt, expiresAt, null);
+    }
+
     /** A call held from {@code now} until {@code ttl} later. */
     public static HeldCall of(String ref, String instance, CallFingerprint fingerprint, Instant now, Duration ttl) {
-        return new HeldCall(ref, instance, fingerprint.canonicalJson(), fingerprint.sha256(), now, now.plus(ttl));
+        return of(ref, instance, fingerprint, now, ttl, null);
+    }
+
+    /** A call held from {@code now} until {@code ttl} later, in place of the call held under {@code replaces}. */
+    public static HeldCall of(String ref, String instance, CallFingerprint fingerprint, Instant now, Duration ttl,
+            String replaces) {
+        return new HeldCall(ref, instance, fingerprint.canonicalJson(), fingerprint.sha256(), now, now.plus(ttl),
+                replaces);
     }
 
     /** The tool the call is for, e.g. {@code brokerage__transfer}. */
@@ -95,6 +111,9 @@ public record HeldCall(String ref, String instance, String call, String sha256, 
         fields.put("sha256", sha256);
         fields.put("requested_at", requestedAt.toString());
         fields.put("expires_at", expiresAt.toString());
+        if (replaces != null) {
+            fields.put("replaces", replaces);
+        }
         return ApprovalJson.write(fields);
     }
 
@@ -106,7 +125,7 @@ public record HeldCall(String ref, String instance, String call, String sha256, 
      * @throws ApprovalFileException listing every problem found
      */
     public static HeldCall parse(String json, String source) {
-        ApprovalJson.Fields fields = ApprovalJson.read(json, source, "held call", KEYS);
+        ApprovalJson.Fields fields = ApprovalJson.read(json, source, "held call", KEYS, OPTIONAL_KEYS);
         fields.version(VERSION);
         String ref = fields.text("ref", ApprovalJson.REF, "12 lowercase hex digits");
         String instance = fields.text("instance", ApprovalJson.REF, "12 lowercase hex digits");
@@ -114,6 +133,10 @@ public record HeldCall(String ref, String instance, String call, String sha256, 
         String sha256 = fields.text("sha256", ApprovalJson.SHA256, "64 lowercase hex digits");
         Instant requestedAt = fields.instant("requested_at");
         Instant expiresAt = fields.instant("expires_at");
+        String replaces = fields.text("replaces", ApprovalJson.REF, "12 lowercase hex digits");
+        if (replaces != null && replaces.equals(ref)) {
+            fields.problem("replaces: must not be the call's own ref");
+        }
         if (call != null) {
             String problem = callProblem(call);
             if (problem != null) {
@@ -126,7 +149,7 @@ public record HeldCall(String ref, String instance, String call, String sha256, 
             fields.problem("expires_at: must be after requested_at");
         }
         fields.check();
-        return new HeldCall(ref, instance, call, sha256, requestedAt, expiresAt);
+        return new HeldCall(ref, instance, call, sha256, requestedAt, expiresAt, replaces);
     }
 
     /** Why the text is not a canonical call, or null if it is one. */

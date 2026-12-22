@@ -80,6 +80,8 @@ airlock (ApprovalDesk)                 airlock.approvals/              a person 
 - An approval counts only if it names the held ref, carries the fingerprint of the held call
   (computed from the call text the person was shown), is dated after the call was held and not in
   the future, and is younger than `approval_ttl`. Otherwise it is ignored with a warning on stderr.
+  If it can never count (expired, dated before the call, for another call or ref, invalid), the
+  call is held again under a new ref whose request file names the old one (ADR 0011).
 - How long a call has waited is measured with `System.nanoTime`. Files are written atomically
   (temporary file, then rename) with the user's normal file permissions, since airlock and the
   person deciding are meant to be different users.
