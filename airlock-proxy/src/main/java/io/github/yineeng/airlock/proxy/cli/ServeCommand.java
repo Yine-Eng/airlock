@@ -1,7 +1,6 @@
 package io.github.yineeng.airlock.proxy.cli;
 
 import io.github.yineeng.airlock.core.approval.ApprovalDesk;
-import io.github.yineeng.airlock.core.approval.ApprovalSettings;
 import io.github.yineeng.airlock.core.policy.PolicyException;
 import io.github.yineeng.airlock.proxy.AirlockConfig;
 import io.github.yineeng.airlock.proxy.AirlockProxy;
@@ -55,7 +54,7 @@ final class ServeCommand implements Callable<Integer> {
         ApprovalDesk approvals;
         Path approvalsFolder = ConfigLoader.approvalsFor(config);
         try {
-            approvals = ApprovalDesk.open(approvalsFolder, ApprovalSettings.DEFAULTS,
+            approvals = ApprovalDesk.open(approvalsFolder, cfg.approvalSettings(),
                     warning -> System.err.println("airlock: " + warning));
         } catch (IOException e) {
             System.err.println("airlock: cannot open the approvals folder " + approvalsFolder + ": " + e);

@@ -28,7 +28,7 @@ public record ApprovalDecision(String ref, String sha256, Verdict verdict, Insta
     private static final Set<String> KEYS = Set.of("version", "ref", "sha256", "verdict", "decided_at", "decided_by");
     private static final Pattern VERDICT = Pattern.compile("approve|reject");
     /** Printable text without line breaks, so it shows as written wherever it is displayed. */
-    private static final Pattern NAME = Pattern.compile("[^\\p{Cntrl}]{1,128}");
+    static final Pattern NAME = Pattern.compile("[^\\p{Cntrl}]{1,128}");
 
     /** What the person decided. */
     public enum Verdict {

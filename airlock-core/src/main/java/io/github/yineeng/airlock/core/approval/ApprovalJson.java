@@ -10,8 +10,11 @@ import java.util.TreeSet;
 import java.util.regex.Pattern;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.StreamReadFeature;
+import tools.jackson.core.StreamWriteFeature;
+import tools.jackson.core.json.JsonWriteFeature;
 import tools.jackson.core.util.DefaultIndenter;
 import tools.jackson.core.util.DefaultPrettyPrinter;
+import tools.jackson.core.util.Separators;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -33,7 +36,29 @@ final class ApprovalJson {
             .withObjectIndenter(new DefaultIndenter("  ", "\n"))
             .withArrayIndenter(new DefaultIndenter("  ", "\n"));
 
+    /**
+     * For showing a call to a person. Everything outside printable ASCII is written as a JSON
+     * escape (backslash, u, four hex digits), so nothing in the call can move the cursor, change
+     * colours, reverse the text that follows or pass for a different character. Decimals are written out in full
+     * ({@code 1000000}, not {@code 1E+6}).
+     */
+    private static final JsonMapper DISPLAY = JSON.rebuild()
+            .enable(JsonWriteFeature.ESCAPE_NON_ASCII)
+            .enable(StreamWriteFeature.WRITE_BIGDECIMAL_AS_PLAIN)
+            .build();
+
+    private static final DefaultPrettyPrinter DISPLAY_INDENTED = new DefaultPrettyPrinter()
+            .withObjectIndenter(new DefaultIndenter("  ", "\n"))
+            .withArrayIndenter(new DefaultIndenter("  ", "\n"))
+            .withSeparators(Separators.createDefaultInstance().withObjectNameValueSpacing(Separators.Spacing.AFTER));
+
     private ApprovalJson() {
+    }
+
+    /** A value as JSON for a person to read: see {@link #DISPLAY}. */
+    static String display(Object value, boolean indented) {
+        return indented ? DISPLAY.writer().with(DISPLAY_INDENTED).writeValueAsString(value)
+                : DISPLAY.writeValueAsString(value);
     }
 
     /** The fields in the order given, indented, ending with a newline. */

@@ -58,7 +58,7 @@ public record ApprovalSettings(Duration requestTtl, Duration approvalTtl) {
     }
 
     /** A limit as it would be written in the config, e.g. 90m or 1h. */
-    static String text(Duration d) {
+    public static String text(Duration d) {
         if (d.toSeconds() % 60 != 0) {
             return d.toSeconds() + "s";
         }

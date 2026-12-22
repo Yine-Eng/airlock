@@ -2,10 +2,11 @@ package io.github.yineeng.airlock.proxy;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import io.github.yineeng.airlock.core.approval.ApprovalDecision;
 import io.github.yineeng.airlock.core.approval.HeldCall;
 import io.github.yineeng.airlock.mock.brokerage.MockBrokerageServer;
 import io.github.yineeng.airlock.proxy.cli.AirlockCli;
+import io.github.yineeng.airlock.proxy.cli.CliIo;
+import io.github.yineeng.airlock.proxy.cli.Terminal;
 import io.modelcontextprotocol.client.McpClient;
 import io.modelcontextprotocol.client.McpSyncClient;
 import io.modelcontextprotocol.client.transport.ServerParameters;
@@ -14,11 +15,14 @@ import io.modelcontextprotocol.json.McpJsonDefaults;
 import io.modelcontextprotocol.spec.McpSchema.CallToolRequest;
 import io.modelcontextprotocol.spec.McpSchema.CallToolResult;
 import io.modelcontextprotocol.spec.McpSchema.TextContent;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -32,9 +36,9 @@ import org.junit.jupiter.api.io.TempDir;
 
 /**
  * The approval loop through the real proxy process and the real mock brokerage, with the example
- * policy: a large transfer is held, a person decides, and the agent's retry goes through once or
- * is refused. Decisions are written the way {@code airlock approve} and {@code airlock reject}
- * write them, from the request file.
+ * policy: a large transfer is held, a person decides with {@code airlock pending}, {@code approve}
+ * and {@code reject}, and the agent's retry goes through once or is refused. The commands run in
+ * this process, with a stand-in for the person at the terminal.
  *
  * <p>Only {@link #anApprovedTransferGoesThroughOnceAndMovesMoney} moves money, and only from
  * ACC-1001; {@link #aRejectedTransferMovesNoMoney} uses ACC-1002.
@@ -47,6 +51,7 @@ class ApprovalE2ETest {
     @TempDir
     static Path dir;
 
+    private static Path config;
     private static Path approvals;
     private static McpSyncClient agent;
     private static final List<String> STDERR = new CopyOnWriteArrayList<>();
@@ -58,13 +63,16 @@ class ApprovalE2ETest {
         String argFileRef = "@" + argFile.toString().replace('\\', '/');
 
         Path examplePolicy = Path.of("..", "examples", "policy.yaml").toAbsolutePath().normalize();
-        Path config = dir.resolve("airlock.yaml");
+        config = dir.resolve("airlock.yaml");
         Files.writeString(config, """
                 policy: '%s'
                 upstreams:
                   - id: brokerage
                     command: '%s'
                     args: ['%s', '%s']
+                approvals:
+                  request_ttl: 30m
+                  approval_ttl: 5m
                 """.formatted(examplePolicy.toString().replace('\\', '/'), JAVA.replace('\\', '/'), argFileRef,
                 MockBrokerageServer.class.getName()));
         Files.copy(Path.of("..", "examples", "airlock.lock"), dir.resolve("airlock.lock"));
@@ -108,8 +116,12 @@ class ApprovalE2ETest {
         awaitDecisionLine(ref, " approval=waiting ");
         assertThat(cash("ACC-1001")).isEqualTo("25000.00");
 
-        // 3. A person approves; the agent makes exactly the same call again, and it goes through.
-        decide(request, ApprovalDecision.Verdict.APPROVE);
+        // 3. A person lists what is waiting, approves it by typing the ref back; the agent makes
+        //    exactly the same call again, and it goes through.
+        assertThat(cli(null, "pending")).contains("  ref:       " + ref + "\n", "\"amount\": 5000,",
+                "\"from_account\": \"ACC-1001\"", "  airlock:   " + instance() + "\n");
+        assertThat(cli(ref, "approve", ref)).endsWith("airlock: approved " + ref + " as \"sampson\". The agent's next"
+                + " call with exactly these arguments goes through once, if it is made within 5m.\n");
         CallToolResult approved = agent.callTool(transfer("ACC-1001", 5000));
         assertThat(approved.isError()).as(text(approved)).isFalse();
         assertThat(text(approved)).contains("\"transfer_id\"");
@@ -126,9 +138,8 @@ class ApprovalE2ETest {
     @Test
     void aRejectedTransferMovesNoMoney() throws Exception {
         String ref = ref(agent.callTool(transfer("ACC-1002", 2000)));
-        HeldCall request = HeldCall.parse(Files.readString(approvals.resolve("requests/" + ref + ".json")), ref);
 
-        decide(request, ApprovalDecision.Verdict.REJECT);
+        assertThat(cli(null, "reject", ref)).contains("airlock: rejected " + ref + " as \"sampson\".");
         CallToolResult rejected = agent.callTool(transfer("ACC-1002", 2000));
 
         assertThat(text(rejected)).isEqualTo(AirlockProxy.REJECTED_MESSAGE.formatted(ref));
@@ -137,21 +148,39 @@ class ApprovalE2ETest {
     }
 
     @Test
-    void startupSaysWhereDecisionsComeFromAndWarnsThatAirlockCanWriteThem() throws InterruptedException {
+    void startupRecordsHowApprovalsWorkAndWarnsThatAirlockCanWriteDecisions() throws InterruptedException {
         Path decisions = approvals.resolve("decisions");
 
-        assertThat(awaitLine(line -> line.startsWith("airlock: startup "))).endsWith(
-                " decisions=" + decisions + " decisionsWritable=true");
+        assertThat(awaitLine(line -> line.startsWith("airlock: startup "))).contains(
+                " decisions=" + decisions + " decisionsWritable=true instance=").endsWith(" requestTtl=30m approvalTtl=5m");
         assertThat(awaitLine(line -> line.startsWith("airlock: warning: airlock can write to " + decisions)))
                 .endsWith("make that folder read-only to the user airlock runs as");
     }
 
     // -- helpers --
 
-    /** Decides on a held call the way 'airlock approve' and 'airlock reject' will. */
-    private static void decide(HeldCall request, ApprovalDecision.Verdict verdict) throws IOException {
-        ApprovalDecision decision = ApprovalDecision.on(request, verdict, "sampson", Instant.now());
-        Files.writeString(approvals.resolve("decisions/" + request.ref() + ".json"), decision.toJson());
+    /**
+     * Runs an approval command as the person "sampson", who types {@code typed} at the terminal
+     * (null: no terminal), and returns what it printed. It must succeed.
+     */
+    private static String cli(String typed, String command, String... args) {
+        var out = new ByteArrayOutputStream();
+        var err = new ByteArrayOutputStream();
+        Terminal terminal = typed == null ? null : prompt -> typed;
+        var io = new CliIo(terminal, new PrintStream(out, true, StandardCharsets.UTF_8),
+                new PrintStream(err, true, StandardCharsets.UTF_8), Clock.systemUTC(), "sampson");
+        List<String> argv = new java.util.ArrayList<>(List.of(command, "--config", config.toString()));
+        argv.addAll(List.of(args));
+        int exit = AirlockCli.commandLine(io).execute(argv.toArray(String[]::new));
+        assertThat(exit).as(err.toString(StandardCharsets.UTF_8)).isZero();
+        return out.toString(StandardCharsets.UTF_8).replace(System.lineSeparator(), "\n");
+    }
+
+    /** This airlock process's id, from its startup line. */
+    private static String instance() throws InterruptedException {
+        Matcher m = Pattern.compile(" instance=([0-9a-f]{12}) ").matcher(awaitLine(l -> l.startsWith("airlock: startup ")));
+        assertThat(m.find()).isTrue();
+        return m.group(1);
     }
 
     private static String cash(String account) {

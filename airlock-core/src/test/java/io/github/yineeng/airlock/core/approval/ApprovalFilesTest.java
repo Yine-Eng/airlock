@@ -121,6 +121,44 @@ class ApprovalFilesTest {
     }
 
     @Nested
+    class Display {
+
+        @Test
+        void showsArgumentsInPrintableAsciiSoNothingInThemCanDisguiseWhatIsShown() {
+            // Escape codes that would erase the line and move up, a right-to-left override that would
+            // reverse the text after it, a line break and an accented letter.
+            HeldCall call = heldWith("brokerage__transfer", Map.of("memo", "ok\u001b[2K\u001b[1Amoved\u202edlrow\nline",
+                    "name", "Zo\u00eb", "amount", new BigDecimal("1E+21")));
+
+            String shown = call.argumentsForDisplay(false);
+
+            assertThat(shown).isEqualTo("{\"amount\":1000000000000000000000,"
+                    + "\"memo\":\"ok\\u001B[2K\\u001B[1Amoved\\u202Edlrow\\nline\",\"name\":\"Zo\\u00EB\"}");
+            assertThat(shown.chars()).allMatch(c -> c >= 0x20 && c < 0x7f);
+        }
+
+        @Test
+        void showsArgumentsIndentedOneKeyPerLine() {
+            assertThat(held().argumentsForDisplay(true)).isEqualTo("""
+                    {
+                      "amount": 5000.5,
+                      "from_account": "ACC-1001"
+                    }""");
+        }
+
+        @Test
+        void showsAPlainToolNameAsItIsAndAnyOtherEscapedAndQuoted() {
+            assertThat(held().toolForDisplay()).isEqualTo("brokerage__transfer");
+            assertThat(heldWith("evil\u001b[31m tool", Map.of()).toolForDisplay()).isEqualTo("\"evil\\u001B[31m tool\"");
+        }
+
+        private static HeldCall heldWith(String tool, Map<String, Object> arguments) {
+            return HeldCall.of("3f9a0c1b2d4e", "a1b2c3d4e5f6", CallFingerprint.of(new ToolCall(tool, arguments)), NOW,
+                    Duration.ofHours(1));
+        }
+    }
+
+    @Nested
     class Decisions {
 
         @Test

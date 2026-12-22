@@ -117,6 +117,11 @@ public final class ApprovalDesk {
         return instance;
     }
 
+    /** How long calls wait and approvals last. */
+    public ApprovalSettings settings() {
+        return settings;
+    }
+
     /** Where decisions are read from. */
     public Path decisionsFolder() {
         return decisions;

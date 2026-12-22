@@ -1,6 +1,7 @@
 package io.github.yineeng.airlock.proxy;
 
 import io.github.yineeng.airlock.core.approval.ApprovalDesk;
+import io.github.yineeng.airlock.core.approval.ApprovalSettings;
 import io.github.yineeng.airlock.core.policy.CallFingerprint;
 import io.github.yineeng.airlock.core.policy.Evaluation;
 
@@ -60,13 +61,17 @@ public interface AuditSink {
     /**
      * The startup record, e.g. {@code airlock: startup policy=/srv/policy.yaml policySha256=...
      * lockfile=/srv/airlock.lock lockfileSha256=... decisions=/srv/airlock.approvals/decisions
-     * decisionsWritable=false}.
+     * decisionsWritable=false instance=9a8b7c6d5e4f requestTtl=1h approvalTtl=15m}. The instance is
+     * the id {@code airlock pending} shows for the calls this process holds.
      */
     static String startupLine(Guardrails guardrails, ApprovalDesk approvals) {
-        return "airlock: startup policy=%s policySha256=%s lockfile=%s lockfileSha256=%s decisions=%s decisionsWritable=%s"
+        return ("airlock: startup policy=%s policySha256=%s lockfile=%s lockfileSha256=%s decisions=%s"
+                + " decisionsWritable=%s instance=%s requestTtl=%s approvalTtl=%s")
                 .formatted(guardrails.policyFile(), guardrails.policySha256(),
                         guardrails.lockfileFile(), guardrails.lockfileSha256(),
-                        approvals.decisionsFolder(), approvals.decisionsWritable());
+                        approvals.decisionsFolder(), approvals.decisionsWritable(), approvals.instance(),
+                        ApprovalSettings.text(approvals.settings().requestTtl()),
+                        ApprovalSettings.text(approvals.settings().approvalTtl()));
     }
 
     /**

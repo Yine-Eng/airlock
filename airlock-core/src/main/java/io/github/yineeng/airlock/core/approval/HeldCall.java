@@ -10,6 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Pattern;
 import tools.jackson.core.JacksonException;
 
 /**
@@ -33,6 +34,7 @@ public record HeldCall(String ref, String instance, String call, String sha256, 
     static final int VERSION = 1;
 
     private static final Set<String> KEYS = Set.of("version", "ref", "instance", "call", "sha256", "requested_at", "expires_at");
+    private static final Pattern PLAIN_NAME = Pattern.compile("[A-Za-z0-9_.-]{1,128}");
     private static final Set<String> CALL_KEYS = Set.of("arguments", "format", "tool");
 
     public HeldCall {
@@ -62,6 +64,25 @@ public record HeldCall(String ref, String instance, String call, String sha256, 
 
     private Map<String, Object> parts() {
         return parseCall(call);
+    }
+
+    /**
+     * The tool's name for showing to a person: as it is if it holds only letters, digits and
+     * {@code _ . -}, otherwise as an escaped JSON string (see {@link #argumentsForDisplay}).
+     */
+    public String toolForDisplay() {
+        String tool = tool();
+        return PLAIN_NAME.matcher(tool).matches() ? tool : ApprovalJson.display(tool, false);
+    }
+
+    /**
+     * The arguments for showing to a person: JSON in printable ASCII only, so nothing in them can
+     * disguise what is shown, with decimals written out in full.
+     *
+     * @param indented one key per line if true, one line if false
+     */
+    public String argumentsForDisplay(boolean indented) {
+        return ApprovalJson.display(arguments(), indented);
     }
 
     /** The file's contents. */

@@ -54,7 +54,7 @@ public final class ConfigLoader {
     private static AirlockConfig withPolicyResolved(AirlockConfig config, Path configFile) {
         Path dir = configFile.toAbsolutePath().getParent();
         Path policy = dir.resolve(config.policy()).normalize();
-        return new AirlockConfig(policy.toString(), config.upstreams());
+        return new AirlockConfig(policy.toString(), config.upstreams(), config.approvals());
     }
 
     static void validate(AirlockConfig config) {
@@ -70,6 +70,11 @@ public final class ConfigLoader {
             Path.of(config.policy());
         } catch (InvalidPathException e) {
             throw new ConfigException("policy is not a valid path: " + config.policy());
+        }
+        try {
+            config.approvalSettings();
+        } catch (IllegalArgumentException e) {
+            throw new ConfigException(e.getMessage());
         }
         Set<String> ids = new HashSet<>();
         for (AirlockConfig.Upstream upstream : config.upstreams()) {
