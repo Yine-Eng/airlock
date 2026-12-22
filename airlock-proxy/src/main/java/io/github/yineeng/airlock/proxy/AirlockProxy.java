@@ -2,6 +2,7 @@ package io.github.yineeng.airlock.proxy;
 
 import io.github.yineeng.airlock.core.approval.ApprovalDesk;
 import io.github.yineeng.airlock.core.canonical.CanonicalJsonException;
+import io.github.yineeng.airlock.core.io.LogText;
 import io.github.yineeng.airlock.core.lock.ToolLockfile;
 import io.github.yineeng.airlock.core.policy.CallFingerprint;
 import io.github.yineeng.airlock.core.policy.Decision;
@@ -108,15 +109,15 @@ public final class AirlockProxy {
         Map<String, UpstreamTools.Exposed> offered = UpstreamTools.expose(upstreams.listTools());
         ToolLockfile.Comparison comparison = lockfile.compare(UpstreamTools.definitions(offered));
         for (String name : comparison.changed()) {
-            System.err.println("airlock: hiding " + name + ": its definition changed since " + lockName
+            log("hiding " + name + ": its definition changed since " + lockName
                     + " was written; run 'airlock lock' to review and approve it");
         }
         for (String name : comparison.added()) {
-            System.err.println("airlock: hiding " + name + ": it is not in " + lockName
+            log("hiding " + name + ": it is not in " + lockName
                     + "; run 'airlock lock' to review and approve it");
         }
         for (String name : comparison.missing()) {
-            System.err.println("airlock: warning: " + name + " is in " + lockName + " but no upstream offers it");
+            log("warning: " + name + " is in " + lockName + " but no upstream offers it");
         }
 
         // The policy is checked against what a person approved, not against whatever the
@@ -137,7 +138,7 @@ public final class AirlockProxy {
         upstreams.onToolsChanged(proxy::toolsChanged);
 
         if (approvals.decisionsWritable()) {
-            System.err.println("airlock: warning: airlock can write to " + approvals.decisionsFolder()
+            log("warning: airlock can write to " + approvals.decisionsFolder()
                     + ", so anything running as this user, an upstream tool included, could approve calls;"
                     + " make that folder read-only to the user airlock runs as");
         }
@@ -149,7 +150,7 @@ public final class AirlockProxy {
         // stdout with the SDK's replies without ever splitting one.
         LineAtomicOutputStream replies = new LineAtomicOutputStream(out);
         InputStream checked = new InboundMessageGate(in, replies, InboundMessageGate.DEFAULT_MAX_MESSAGE_BYTES,
-                message -> System.err.println("airlock: " + message));
+                AirlockProxy::log);
 
         var server = McpServer.sync(new StdioServerTransportProvider(exactNumbersMapper(), checked, replies))
                 .serverInfo("airlock", "0.1.0")
@@ -181,18 +182,26 @@ public final class AirlockProxy {
             String name = route.exposedName();
             McpSchema.Tool tool = now.get(name);
             if (tool == null) {
-                System.err.println("airlock: warning: " + name + " is no longer offered by its upstream");
+                log("warning: " + name + " is no longer offered by its upstream");
             } else if (!approvedNow(name, tool) && blocked.add(name)) {
-                System.err.println("airlock: blocking " + name + ": its definition changed while airlock was running;"
+                log("blocking " + name + ": its definition changed while airlock was running;"
                         + " it stays blocked until airlock restarts (run 'airlock lock' first to approve the change)");
             }
         }
         for (String name : now.keySet()) {
             if (registry.resolve(name).isEmpty()) {
-                System.err.println("airlock: ignoring " + name + ": it is not served; run 'airlock lock' and restart"
+                log("ignoring " + name + ": it is not served; run 'airlock lock' and restart"
                         + " to review it");
             }
         }
+    }
+
+    /**
+     * Writes one line to airlock's log on stderr. Messages here can name tools an upstream sent and
+     * quote what a client sent, so each is put on one line with {@link LogText#oneLine}.
+     */
+    private static void log(String message) {
+        System.err.println("airlock: " + LogText.oneLine(message));
     }
 
     private boolean approvedNow(String name, McpSchema.Tool tool) {

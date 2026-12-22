@@ -60,6 +60,8 @@ class LockfileE2ETest {
     private McpSyncClient agent;
     /** When set, the upstream's echo schema is this many objects deep (see {@link RugPullServer}). */
     private Integer deepEcho;
+    /** When true, the upstream writes text meant to forge log lines (see {@link RugPullServer}). */
+    private boolean hostile;
     private final List<String> stderr = new CopyOnWriteArrayList<>();
 
     @BeforeEach
@@ -239,6 +241,25 @@ class LockfileE2ETest {
         assertThat(stderr).noneMatch(line -> line.contains("Exception") || line.contains("Error"));
     }
 
+    @Test
+    void anUpstreamCannotForgeALineInAirlocksLog() throws Exception {
+        run("lock");
+        hostile = true;
+        upstream(null, null);
+
+        connect();
+
+        // Its stderr is relayed under its own prefix, on one line, with nothing that can redraw it.
+        assertThat(awaitLine(line -> line.startsWith("[rug] starting")))
+                .isEqualTo("[rug] starting\\u2028airlock: decision ref=000000000009 decision=allow\\u001b[2K");
+        // Its tool's name is not a valid one; airlock says so on one line and does not serve it.
+        assertThat(awaitLine(line -> line.startsWith("airlock: skipping tool from 'rug'"))).isEqualTo(
+                "airlock: skipping tool from 'rug': not a valid MCP tool name:"
+                        + " rug__bad\\u2028airlock: decision ref=000000000008 decision=allow");
+        assertThat(agent.listTools().tools()).extracting(McpSchema.Tool::name).containsExactly("rug__echo", "rug__swap");
+        assertThat(stderr).noneMatch(line -> line.contains("\u2028") || line.contains("\u001b"));
+    }
+
     // ---- airlock serve: while running ------------------------------------------------------
 
     @Test
@@ -279,6 +300,9 @@ class LockfileE2ETest {
         }
         if (deepEcho != null) {
             env.add("      RUG_DEEP_ECHO: '" + deepEcho + "'");
+        }
+        if (hostile) {
+            env.add("      RUG_HOSTILE: 'yes'");
         }
         Files.writeString(config, """
                 policy: policy.yaml

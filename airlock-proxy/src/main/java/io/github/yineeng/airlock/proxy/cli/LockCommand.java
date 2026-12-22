@@ -1,5 +1,6 @@
 package io.github.yineeng.airlock.proxy.cli;
 
+import io.github.yineeng.airlock.core.io.LogText;
 import io.github.yineeng.airlock.core.lock.LockfileException;
 import io.github.yineeng.airlock.core.lock.ToolLockfile;
 import io.github.yineeng.airlock.core.policy.PolicyException;
@@ -76,9 +77,10 @@ final class LockCommand implements Callable<Integer> {
                 out.printf("airlock: %s is up to date (%d tools)%n", lockPath, next.tools().size());
                 return 0;
             }
-            changes.added().forEach(name -> out.println("  + " + name + "  (new)"));
-            changes.changed().forEach(name -> out.println("  ~ " + name + "  (definition changed)"));
-            changes.missing().forEach(name -> out.println("  - " + name + "  (no longer offered)"));
+            // Names of tools no longer offered come from the old lockfile, which is not checked for them.
+            changes.added().forEach(name -> out.println("  + " + LogText.oneLine(name) + "  (new)"));
+            changes.changed().forEach(name -> out.println("  ~ " + LogText.oneLine(name) + "  (definition changed)"));
+            changes.missing().forEach(name -> out.println("  - " + LogText.oneLine(name) + "  (no longer offered)"));
             next.write(lockPath);
             out.printf("airlock: wrote %s (%d tools). Review the change before committing it, e.g. with git diff.%n",
                     lockPath, next.tools().size());

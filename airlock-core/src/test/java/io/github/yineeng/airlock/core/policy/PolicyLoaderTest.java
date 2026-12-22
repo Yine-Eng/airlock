@@ -289,6 +289,15 @@ class PolicyLoaderTest {
         }
 
         @Test
+        void aKeyInTheFileCannotAddALineToTheProblemReport() {
+            PolicyException e = catchThrowableOfType(PolicyException.class,
+                    () -> parse("version: 1\n\"x\\rairlock: forged\\u001b[2K\": 1\nrules: []\n"));
+
+            assertThat(e.problems()).containsExactly("unknown key 'x\\rairlock: forged\\u001b[2K' (expected: rules, version)");
+            assertThat(e.getMessage()).isEqualTo("invalid policy test.yaml:\n  - " + e.problems().get(0));
+        }
+
+        @Test
         void requiresRulesToBeAList() {
             assertThat(problems("version: 1\nrules: { id: r1 }\n")).containsExactly("rules: must be a list");
         }

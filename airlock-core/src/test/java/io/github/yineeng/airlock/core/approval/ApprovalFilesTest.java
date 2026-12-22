@@ -77,6 +77,18 @@ class ApprovalFilesTest {
         }
 
         @Test
+        void aKeyInTheFileCannotAddALineToTheProblemReport() {
+            String file = held().toJson().replace("\n}", ",\n  \"x\\nairlock: forged\" : 1\n}");
+
+            assertThatThrownBy(() -> HeldCall.parse(file, "f"))
+                    .isInstanceOf(ApprovalFileException.class)
+                    .hasMessage("cannot read held call f:\n  - x\\nairlock: forged: unknown key (expected: call,"
+                            + " expires_at, instance, ref, replaces, requested_at, sha256, version)")
+                    .satisfies(e -> assertThat(((ApprovalFileException) e).problems()).singleElement().asString()
+                            .startsWith("x\\nairlock: forged: unknown key"));
+        }
+
+        @Test
         void readsBackExactlyAndShowsTheToolAndArguments() {
             HeldCall read = HeldCall.parse(held().toJson(), "test");
 
