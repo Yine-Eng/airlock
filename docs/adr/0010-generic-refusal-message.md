@@ -1,6 +1,6 @@
 # ADR 0010: Tell the agent only that a call was refused, with a reference
 
-Status: accepted (M1)
+Status: accepted (M1). Updated by ADR 0011.
 
 ## Context
 
@@ -24,6 +24,19 @@ around the policy: "amount must be at most 1000" invites ten calls of 1000.
 - The agent cannot probe the policy's limits through the error text. It can still learn by trying
   calls, which the records show.
 - The agent may give up or retry blindly; the message says a human is needed where that is true.
+
+## Update (M2, ADR 0011)
+
+Approvals now exist, so the require-approval message above is no longer used. A call that needs
+approval gets one of these, each with the same kind of reference:
+
+- held: "airlock is holding this call until a person approves it. Reference: .... Once it is
+  approved, make exactly the same call again; a call with any change needs its own approval."
+- rejected: "airlock did not make this call because a person rejected it. Reference: ..."
+- too many waiting: "airlock did not make this call because it needs human approval and too many
+  calls are already waiting for one. Reference: ..."
+
+The rest of this decision stands: no rule, limit or value reaches the agent.
 
 ## Alternatives considered
 

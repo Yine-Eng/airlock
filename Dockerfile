@@ -15,7 +15,8 @@ COPY --from=build /src/airlock-mock-brokerage/target/airlock-mock-brokerage.jar 
 COPY examples/ examples/
 # Approvals: airlock writes held calls to requests/ and only reads decisions/. decisions/ stays
 # owned by root, so nothing running as airlock (an upstream tool included) can approve a call.
-# Approve from outside the container, e.g. by mounting a host folder read-only over decisions/.
+# Decide from outside the container as root: docker exec -it -u root <container> java -jar
+# /app/airlock-proxy.jar approve --config examples/airlock.yaml <ref> (see the README).
 RUN mkdir -p examples/airlock.approvals/requests examples/airlock.approvals/decisions \
     && chown airlock examples/airlock.approvals/requests
 USER airlock
