@@ -138,3 +138,7 @@ docker run -i --rm airlock:dev
 | `airlock-mock-brokerage` | Deterministic mock MCP server used in tests and demos. |
 
 Design notes: [docs/architecture.md](docs/architecture.md) and [docs/adr](docs/adr).
+
+## License
+
+[MIT](LICENSE)
