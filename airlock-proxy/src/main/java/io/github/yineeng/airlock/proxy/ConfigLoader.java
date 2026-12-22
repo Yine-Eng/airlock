@@ -54,7 +54,7 @@ public final class ConfigLoader {
     private static AirlockConfig withPolicyResolved(AirlockConfig config, Path configFile) {
         Path dir = configFile.toAbsolutePath().getParent();
         Path policy = dir.resolve(config.policy()).normalize();
-        return new AirlockConfig(policy.toString(), config.upstreams());
+        return new AirlockConfig(policy.toString(), config.upstreams(), config.approvals());
     }
 
     static void validate(AirlockConfig config) {
@@ -70,6 +70,11 @@ public final class ConfigLoader {
             Path.of(config.policy());
         } catch (InvalidPathException e) {
             throw new ConfigException("policy is not a valid path: " + config.policy());
+        }
+        try {
+            config.approvalSettings();
+        } catch (IllegalArgumentException e) {
+            throw new ConfigException(e.getMessage());
         }
         Set<String> ids = new HashSet<>();
         for (AirlockConfig.Upstream upstream : config.upstreams()) {
@@ -96,15 +101,29 @@ public final class ConfigLoader {
      * configs can share a directory without sharing a lockfile.
      */
     public static Path lockfileFor(Path configFile) {
+        return sibling(configFile, ".lock");
+    }
+
+    /**
+     * The approvals folder that belongs to a config file: same directory, same base name,
+     * {@code .approvals} extension, e.g. {@code deploy/airlock.approvals} for
+     * {@code deploy/airlock.yaml}.
+     */
+    public static Path approvalsFor(Path configFile) {
+        return sibling(configFile, ".approvals");
+    }
+
+    /** The config file's path with its extension replaced; never the config file itself. */
+    private static Path sibling(Path configFile, String extension) {
         Path absolute = configFile.toAbsolutePath().normalize();
         String name = absolute.getFileName().toString();
         int dot = name.lastIndexOf('.');
         String base = dot > 0 ? name.substring(0, dot) : name;
-        Path lockfile = absolute.resolveSibling(base + ".lock");
-        if (lockfile.equals(absolute)) {
-            throw new ConfigException("the config file must not be named *.lock: " + configFile);
+        Path sibling = absolute.resolveSibling(base + extension);
+        if (sibling.equals(absolute)) {
+            throw new ConfigException("the config file must not be named *" + extension + ": " + configFile);
         }
-        return lockfile;
+        return sibling;
     }
 
     /** Invalid or unreadable configuration. */

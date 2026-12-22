@@ -3,10 +3,15 @@ package io.github.yineeng.airlock.proxy;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.github.yineeng.airlock.core.approval.ApprovalDecision;
+import io.github.yineeng.airlock.core.approval.ApprovalDesk;
+import io.github.yineeng.airlock.core.approval.ApprovalSettings;
+import io.github.yineeng.airlock.core.approval.HeldCall;
 import io.github.yineeng.airlock.core.lock.ToolLockfile;
 import io.github.yineeng.airlock.core.policy.CallFingerprint;
 import io.github.yineeng.airlock.core.policy.Decision;
 import io.github.yineeng.airlock.core.policy.Evaluation;
+import io.github.yineeng.airlock.core.policy.Policy;
 import io.github.yineeng.airlock.core.policy.PolicyEngine;
 import io.github.yineeng.airlock.core.policy.PolicyLoader;
 import io.github.yineeng.airlock.core.policy.ToolCall;
@@ -18,6 +23,7 @@ import java.io.IOException;
 import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -76,10 +82,13 @@ class AirlockProxyCallPathTest {
     private Runnable duringDecision = () -> { };
     private CallToolResult upstreamReply = CallToolResult.builder().addTextContent("ok").isError(false).build();
 
+    private ApprovalDesk approvals;
+    private final List<String> deskWarnings = new ArrayList<>();
     private AirlockProxy proxy;
 
     @BeforeEach
     void setUp() throws IOException {
+        approvals = ApprovalDesk.open(dir.resolve("airlock.approvals"), ApprovalSettings.DEFAULTS, deskWarnings::add);
         Path policyFile = Files.writeString(dir.resolve("policy.yaml"), POLICY);
         ToolRegistry registry = new ToolRegistry();
         registry.register("brokerage", "transfer");
@@ -87,13 +96,14 @@ class AirlockProxyCallPathTest {
 
         AuditSink audit = new AuditSink() {
             @Override
-            public void startup(Guardrails guardrails) {
+            public void startup(Guardrails guardrails, ApprovalDesk desk) {
             }
 
             @Override
             public void decision(String ref, ToolRegistry.RoutedTool tool, Evaluation evaluation,
-                    CallFingerprint fingerprint) {
-                events.add("decision " + ref + " " + tool.exposedName() + " " + evaluation.decision());
+                    CallFingerprint fingerprint, ApprovalDesk.Outcome approval) {
+                events.add("decision " + ref + " " + tool.exposedName() + " " + evaluation.decision()
+                        + (approval == null ? "" : " " + approval.getClass().getSimpleName()));
                 lastEvaluation = evaluation;
                 lastFingerprint = fingerprint;
                 duringDecision.run();
@@ -111,7 +121,7 @@ class AirlockProxyCallPathTest {
         };
         AtomicInteger next = new AtomicInteger(1);
         proxy = new AirlockProxy(registry, upstream, new PolicyEngine(PolicyLoader.load(policyFile)), audit,
-                () -> "ref" + next.getAndIncrement(), LOCKFILE, "airlock.lock");
+                () -> "%012x".formatted(next.getAndIncrement()), LOCKFILE, "airlock.lock", approvals);
     }
 
     @Test
@@ -120,9 +130,9 @@ class AirlockProxyCallPathTest {
 
         assertThat(result).isSameAs(upstreamReply);
         assertThat(events).containsExactly(
-                "decision ref1 brokerage__transfer ALLOW",
+                "decision 000000000001 brokerage__transfer ALLOW",
                 "forward brokerage transfer",
-                "result ref1 brokerage__transfer error=false");
+                "result 000000000001 brokerage__transfer error=false");
         assertThat(forwarded).containsExactly(Map.of("from_account", "ACC-1001", "amount", 500));
         assertThat(lastEvaluation.matchedRules()).containsExactly("small-transfers");
         assertThat(lastFingerprint).isEqualTo(CallFingerprint.of(
@@ -133,24 +143,136 @@ class AirlockProxyCallPathTest {
     void deniedCallIsNeverForwardedAndTheAgentLearnsOnlyTheRef() {
         CallToolResult result = proxy.handle(transfer(20000));
 
-        assertThat(events).containsExactly("decision ref1 brokerage__transfer DENY");
+        assertThat(events).containsExactly("decision 000000000001 brokerage__transfer DENY");
         assertThat(forwarded).isEmpty();
         assertThat(result.isError()).isTrue();
-        assertThat(text(result)).isEqualTo(AirlockProxy.DENIED_MESSAGE.formatted("ref1"));
+        assertThat(text(result)).isEqualTo(AirlockProxy.DENIED_MESSAGE.formatted("000000000001"));
         // The operator sees which rule applied; the agent's message names no rule and no limit.
         assertThat(lastEvaluation.matchedRules()).containsExactly("huge-transfers");
         assertThat(text(result)).doesNotContain("huge", "10000", "transfers", "amount");
     }
 
+    // ---- calls that need approval ---------------------------------------------------------------
+
     @Test
-    void callNeedingApprovalIsNotForwardedWhileApprovalsDoNotExist() {
+    void callNeedingApprovalIsHeldForAPersonAndNotForwarded() throws IOException {
         CallToolResult result = proxy.handle(transfer(5000));
 
-        assertThat(events).containsExactly("decision ref1 brokerage__transfer REQUIRE_APPROVAL");
+        assertThat(events).containsExactly("decision 000000000001 brokerage__transfer REQUIRE_APPROVAL Held");
         assertThat(forwarded).isEmpty();
         assertThat(result.isError()).isTrue();
-        assertThat(text(result)).isEqualTo(AirlockProxy.APPROVAL_MESSAGE.formatted("ref1"));
+        assertThat(text(result)).isEqualTo(AirlockProxy.HELD_MESSAGE.formatted("000000000001"));
         assertThat(text(result)).doesNotContain("large-transfers", "1000");
+        // The person reviewing it sees exactly the call that was held.
+        assertThat(heldCall("000000000001").arguments()).isEqualTo(Map.of("from_account", "ACC-1001", "amount", 5000));
+    }
+
+    @Test
+    void retryingBeforeAPersonDecidesKeepsTheSameRef() {
+        proxy.handle(transfer(5000));
+        CallToolResult retry = proxy.handle(transfer(5000));
+
+        assertThat(text(retry)).isEqualTo(AirlockProxy.HELD_MESSAGE.formatted("000000000001"));
+        assertThat(events).containsExactly(
+                "decision 000000000001 brokerage__transfer REQUIRE_APPROVAL Held",
+                "decision 000000000001 brokerage__transfer REQUIRE_APPROVAL Held");
+        assertThat(forwarded).isEmpty();
+    }
+
+    @Test
+    void anApprovedCallIsRecordedThenForwardedOnceUnderItsRef() throws IOException {
+        proxy.handle(transfer(5000));
+        decide("000000000001", ApprovalDecision.Verdict.APPROVE);
+        events.clear();
+
+        CallToolResult result = proxy.handle(transfer(5000));
+
+        assertThat(result).isSameAs(upstreamReply);
+        assertThat(events).containsExactly(
+                "decision 000000000001 brokerage__transfer REQUIRE_APPROVAL Approved",
+                "forward brokerage transfer",
+                "result 000000000001 brokerage__transfer error=false");
+        assertThat(forwarded).containsExactly(Map.of("from_account", "ACC-1001", "amount", 5000));
+
+        // Used once: the same call again is held anew, under a new ref.
+        assertThat(text(proxy.handle(transfer(5000)))).isEqualTo(AirlockProxy.HELD_MESSAGE.formatted("000000000003"));
+        assertThat(forwarded).hasSize(1);
+    }
+
+    @Test
+    void approvingOneAmountDoesNotLetAnotherThrough() throws IOException {
+        proxy.handle(transfer(5000));
+        decide("000000000001", ApprovalDecision.Verdict.APPROVE);
+
+        CallToolResult other = proxy.handle(transfer(5001));
+
+        assertThat(text(other)).isEqualTo(AirlockProxy.HELD_MESSAGE.formatted("000000000002"));
+        assertThat(forwarded).isEmpty();
+    }
+
+    @Test
+    void aRejectedCallIsRefusedAndNotForwarded() throws IOException {
+        proxy.handle(transfer(5000));
+        decide("000000000001", ApprovalDecision.Verdict.REJECT);
+
+        CallToolResult result = proxy.handle(transfer(5000));
+
+        assertThat(text(result)).isEqualTo(AirlockProxy.REJECTED_MESSAGE.formatted("000000000001"));
+        assertThat(events).last().isEqualTo("decision 000000000001 brokerage__transfer REQUIRE_APPROVAL Rejected");
+        assertThat(forwarded).isEmpty();
+    }
+
+    @Test
+    void aDeniedCallNeverReachesThePerson() throws IOException {
+        // huge-transfers denies, and deny beats require_approval: nothing is held for approval.
+        proxy.handle(transfer(20000));
+
+        assertThat(events).containsExactly("decision 000000000001 brokerage__transfer DENY");
+        try (var files = Files.list(dir.resolve("airlock.approvals/requests"))) {
+            assertThat(files).isEmpty();
+        }
+    }
+
+    @Test
+    void aCallThatCannotBeHeldIsDeniedNotForwarded() throws IOException {
+        Path requests = dir.resolve("airlock.approvals/requests");
+        Files.delete(requests);
+        Files.writeString(requests, "not a folder");
+
+        CallToolResult result = proxy.handle(transfer(5000));
+
+        assertThat(text(result)).isEqualTo(AirlockProxy.DENIED_MESSAGE.formatted("000000000001"));
+        assertThat(lastEvaluation.decision()).isEqualTo(Decision.DENY);
+        assertThat(lastEvaluation.reason()).startsWith("denied because the call could not be held for approval (");
+        assertThat(lastEvaluation.matchedRules()).containsExactly("large-transfers");
+        assertThat(forwarded).isEmpty();
+    }
+
+    @Test
+    void anyOtherFailureToHoldACallIsADenialToo() {
+        // The desk refuses a ref it could not name a file after; whatever goes wrong, nothing is forwarded.
+        AirlockProxy badRefs = new AirlockProxy(registryWithTransfer(), (s, t, a) -> {
+            forwarded.add(a);
+            return upstreamReply;
+        }, new PolicyEngine(policy()), recordingAudit(), () -> "not-a-ref", LOCKFILE, "airlock.lock", approvals);
+
+        CallToolResult result = badRefs.handle(transfer(5000));
+
+        assertThat(text(result)).isEqualTo(AirlockProxy.DENIED_MESSAGE.formatted("not-a-ref"));
+        assertThat(events).containsExactly("decision not-a-ref brokerage__transfer DENY");
+        assertThat(forwarded).isEmpty();
+    }
+
+    @Test
+    void anApprovedCallIsNotForwardedIfItsDecisionCannotBeRecorded() throws IOException {
+        proxy.handle(transfer(5000));
+        decide("000000000001", ApprovalDecision.Verdict.APPROVE);
+        duringDecision = () -> {
+            throw new IllegalStateException("audit log unavailable");
+        };
+
+        assertThatThrownBy(() -> proxy.handle(transfer(5000))).hasMessage("audit log unavailable");
+        assertThat(forwarded).isEmpty();
     }
 
     @Test
@@ -158,7 +280,7 @@ class AirlockProxyCallPathTest {
         CallToolResult result = proxy.handle(call("brokerage__get_balance", Map.of("account_id", "ACC-1001")));
 
         assertThat(forwarded).isEmpty();
-        assertThat(text(result)).isEqualTo(AirlockProxy.DENIED_MESSAGE.formatted("ref1"));
+        assertThat(text(result)).isEqualTo(AirlockProxy.DENIED_MESSAGE.formatted("000000000001"));
         assertThat(lastEvaluation.reason()).isEqualTo("denied because no rule allows this call");
     }
 
@@ -191,7 +313,7 @@ class AirlockProxyCallPathTest {
                 .contains("memo")
                 .doesNotContain("0.1000");
         assertThat(lastFingerprint).isNull();
-        assertThat(text(result)).isEqualTo(AirlockProxy.DENIED_MESSAGE.formatted("ref1"));
+        assertThat(text(result)).isEqualTo(AirlockProxy.DENIED_MESSAGE.formatted("000000000001"));
     }
 
     @Test
@@ -211,7 +333,7 @@ class AirlockProxyCallPathTest {
         assertThat(lastEvaluation.decision()).isEqualTo(Decision.DENY);
         assertThat(lastEvaluation.reason())
                 .isEqualTo("denied because checking the call failed unexpectedly (IllegalStateException)");
-        assertThat(text(result)).isEqualTo(AirlockProxy.DENIED_MESSAGE.formatted("ref1"));
+        assertThat(text(result)).isEqualTo(AirlockProxy.DENIED_MESSAGE.formatted("000000000001"));
     }
 
     @Test
@@ -231,19 +353,19 @@ class AirlockProxyCallPathTest {
         CallToolResult result = proxy.handle(transfer(500));
 
         assertThat(result).isSameAs(upstreamReply);
-        assertThat(events).last().isEqualTo("result ref1 brokerage__transfer error=true");
+        assertThat(events).last().isEqualTo("result 000000000001 brokerage__transfer error=true");
     }
 
     @Test
     void upstreamFailureIsStillRecordedAsAnErrorResult() {
         AirlockProxy failing = new AirlockProxy(registryWithTransfer(), (s, t, a) -> {
             throw new IllegalStateException("upstream timed out");
-        }, engineAllowingTransfers(), recordingAudit(), () -> "ref9", LOCKFILE, "airlock.lock");
+        }, engineAllowingTransfers(), recordingAudit(), () -> "000000000009", LOCKFILE, "airlock.lock", approvals);
 
         assertThatThrownBy(() -> failing.handle(transfer(500))).hasMessage("upstream timed out");
         assertThat(events).containsExactly(
-                "decision ref9 brokerage__transfer ALLOW",
-                "result ref9 brokerage__transfer error=true");
+                "decision 000000000009 brokerage__transfer ALLOW",
+                "result 000000000009 brokerage__transfer error=true");
     }
 
     @Test
@@ -254,7 +376,7 @@ class AirlockProxyCallPathTest {
         assertThat(forwarded).isEmpty();
         assertThat(lastEvaluation.decision()).isEqualTo(Decision.DENY);
         assertThat(lastFingerprint).isNotNull();
-        assertThat(text(result)).isEqualTo(AirlockProxy.DENIED_MESSAGE.formatted("ref1"));
+        assertThat(text(result)).isEqualTo(AirlockProxy.DENIED_MESSAGE.formatted("000000000001"));
     }
 
     @Test
@@ -263,10 +385,10 @@ class AirlockProxyCallPathTest {
         proxy.handle(transfer(20000));
 
         assertThat(events).containsExactly(
-                "decision ref1 brokerage__transfer ALLOW",
+                "decision 000000000001 brokerage__transfer ALLOW",
                 "forward brokerage transfer",
-                "result ref1 brokerage__transfer error=false",
-                "decision ref2 brokerage__transfer DENY");
+                "result 000000000001 brokerage__transfer error=false",
+                "decision 000000000002 brokerage__transfer DENY");
     }
 
     @Test
@@ -289,7 +411,7 @@ class AirlockProxyCallPathTest {
         CallToolResult result = proxy.handle(transfer(500));
 
         assertThat(forwarded).isEmpty();
-        assertThat(text(result)).isEqualTo(AirlockProxy.DENIED_MESSAGE.formatted("ref1"));
+        assertThat(text(result)).isEqualTo(AirlockProxy.DENIED_MESSAGE.formatted("000000000001"));
         assertThat(lastEvaluation.reason()).isEqualTo("denied because the definition of brokerage__transfer"
                 + " changed while airlock was running and no longer matches airlock.lock");
         assertThat(lastFingerprint).as("the denied call is still fingerprinted for the log").isNotNull();
@@ -347,6 +469,14 @@ class AirlockProxyCallPathTest {
         return registry;
     }
 
+    private Policy policy() {
+        try {
+            return PolicyLoader.load(Files.writeString(dir.resolve("policy-copy.yaml"), POLICY));
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     private PolicyEngine engineAllowingTransfers() {
         try {
             Path file = Files.writeString(dir.resolve("allow.yaml"),
@@ -360,12 +490,12 @@ class AirlockProxyCallPathTest {
     private AuditSink recordingAudit() {
         return new AuditSink() {
             @Override
-            public void startup(Guardrails guardrails) {
+            public void startup(Guardrails guardrails, ApprovalDesk desk) {
             }
 
             @Override
             public void decision(String ref, ToolRegistry.RoutedTool tool, Evaluation evaluation,
-                    CallFingerprint fingerprint) {
+                    CallFingerprint fingerprint, ApprovalDesk.Outcome approval) {
                 events.add("decision " + ref + " " + tool.exposedName() + " " + evaluation.decision());
             }
 
@@ -374,6 +504,16 @@ class AirlockProxyCallPathTest {
                 events.add("result " + ref + " " + tool.exposedName() + " error=" + error);
             }
         };
+    }
+
+    private HeldCall heldCall(String ref) throws IOException {
+        return HeldCall.parse(Files.readString(dir.resolve("airlock.approvals/requests/" + ref + ".json")), ref);
+    }
+
+    /** Decides on a held call the way 'airlock approve' and 'airlock reject' will: from its request file. */
+    private void decide(String ref, ApprovalDecision.Verdict verdict) throws IOException {
+        ApprovalDecision decision = ApprovalDecision.on(heldCall(ref), verdict, "sampson", Instant.now());
+        Files.writeString(dir.resolve("airlock.approvals/decisions/" + ref + ".json"), decision.toJson());
     }
 
     private static CallToolRequest transfer(int amount) {

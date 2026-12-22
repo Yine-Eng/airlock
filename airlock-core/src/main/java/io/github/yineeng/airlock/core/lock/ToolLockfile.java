@@ -3,11 +3,10 @@ package io.github.yineeng.airlock.core.lock;
 import io.github.yineeng.airlock.core.canonical.CanonicalJson;
 import io.github.yineeng.airlock.core.canonical.CanonicalJsonException;
 import io.github.yineeng.airlock.core.canonical.Sha256;
+import io.github.yineeng.airlock.core.io.AtomicFiles;
 import java.io.IOException;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -337,18 +336,7 @@ public final class ToolLockfile {
      * of one.
      */
     public void write(Path path) throws IOException {
-        Path target = path.toAbsolutePath();
-        Path temp = Files.createTempFile(target.getParent(), "." + target.getFileName(), ".tmp");
-        try {
-            Files.writeString(temp, toJson());
-            try {
-                Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            } catch (AtomicMoveNotSupportedException e) {
-                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
-            }
-        } finally {
-            Files.deleteIfExists(temp);
-        }
+        AtomicFiles.writeString(path, toJson());
     }
 
     private static Object sorted(Object value) {

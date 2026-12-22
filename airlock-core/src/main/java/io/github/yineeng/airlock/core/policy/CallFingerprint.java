@@ -25,7 +25,7 @@ import java.util.Objects;
 public record CallFingerprint(String canonicalJson, String sha256) {
 
     /** Names this layout. Change it if the layout ever changes. */
-    static final String FORMAT = "airlock.call.v1";
+    public static final String FORMAT = "airlock.call.v1";
 
     public CallFingerprint {
         Objects.requireNonNull(canonicalJson, "canonicalJson");

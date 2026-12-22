@@ -1,5 +1,6 @@
 package io.github.yineeng.airlock.proxy.cli;
 
+import io.github.yineeng.airlock.core.approval.ApprovalDesk;
 import io.github.yineeng.airlock.core.policy.PolicyException;
 import io.github.yineeng.airlock.proxy.AirlockConfig;
 import io.github.yineeng.airlock.proxy.AirlockProxy;
@@ -9,6 +10,7 @@ import io.github.yineeng.airlock.proxy.EofSignalingInputStream;
 import io.github.yineeng.airlock.proxy.Guardrails;
 import io.github.yineeng.airlock.proxy.UpstreamConnections;
 import io.modelcontextprotocol.server.McpSyncServer;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.PrintStream;
 import java.nio.file.Path;
@@ -49,6 +51,16 @@ final class ServeCommand implements Callable<Integer> {
             return 2;
         }
 
+        ApprovalDesk approvals;
+        Path approvalsFolder = ConfigLoader.approvalsFor(config);
+        try {
+            approvals = ApprovalDesk.open(approvalsFolder, cfg.approvalSettings(),
+                    warning -> System.err.println("airlock: " + warning));
+        } catch (IOException e) {
+            System.err.println("airlock: cannot open the approvals folder " + approvalsFolder + ": " + e);
+            return 2;
+        }
+
         // stdout carries the JSON-RPC stream. Keep a handle to it for the transport and send
         // everything else that might print to stdout to stderr instead.
         PrintStream rpcOut = System.out;
@@ -68,7 +80,7 @@ final class ServeCommand implements Callable<Integer> {
             Runtime.getRuntime().addShutdownHook(new Thread(upstreams::close, "airlock-shutdown"));
             McpSyncServer server;
             try {
-                server = AirlockProxy.start(upstreams, guardrails, AuditSink.stderr(), rpcIn, rpcOut);
+                server = AirlockProxy.start(upstreams, guardrails, approvals, AuditSink.stderr(), rpcIn, rpcOut);
             } catch (PolicyException e) {
                 // The policy does not fit the approved tools. Closing the upstreams stops them.
                 System.err.println("airlock: " + e.getMessage());

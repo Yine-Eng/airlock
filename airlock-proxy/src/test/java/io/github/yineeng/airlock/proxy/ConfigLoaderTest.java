@@ -3,11 +3,15 @@ package io.github.yineeng.airlock.proxy;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.github.yineeng.airlock.core.approval.ApprovalSettings;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 class ConfigLoaderTest {
 
@@ -184,5 +188,71 @@ class ConfigLoaderTest {
         assertThatThrownBy(() -> ConfigLoader.lockfileFor(dir.resolve("airlock.lock")))
                 .isInstanceOf(ConfigLoader.ConfigException.class)
                 .hasMessageContaining("must not be named *.lock");
+    }
+
+    @Test
+    void theApprovalsFolderSitsNextToTheConfigWithTheSameBaseName() {
+        Path deploy = dir.resolve("deploy");
+
+        assertThat(ConfigLoader.approvalsFor(deploy.resolve("airlock.yaml")))
+                .isEqualTo(deploy.resolve("airlock.approvals").toAbsolutePath());
+        assertThat(ConfigLoader.approvalsFor(deploy.resolve("prod.yml")))
+                .isEqualTo(deploy.resolve("prod.approvals").toAbsolutePath());
+        assertThatThrownBy(() -> ConfigLoader.approvalsFor(dir.resolve("airlock.approvals")))
+                .isInstanceOf(ConfigLoader.ConfigException.class)
+                .hasMessageContaining("must not be named *.approvals");
+    }
+
+    // ---- approvals -----------------------------------------------------------------------------
+
+    @Test
+    void approvalTimeLimitsDefaultTo1hAnd15mWhenNotConfigured() throws IOException {
+        assertThat(ConfigLoader.load(write(ONE_UPSTREAM)).approvalSettings()).isEqualTo(ApprovalSettings.DEFAULTS);
+        assertThat(ConfigLoader.load(write(ONE_UPSTREAM + "approvals: {}\n")).approvalSettings())
+                .isEqualTo(ApprovalSettings.DEFAULTS);
+    }
+
+    @Test
+    void readsTheApprovalTimeLimits() throws IOException {
+        Path path = write(ONE_UPSTREAM + """
+                approvals:
+                  request_ttl: 2h
+                  approval_ttl: 90m
+                """);
+
+        assertThat(ConfigLoader.load(path).approvalSettings())
+                .isEqualTo(new ApprovalSettings(Duration.ofHours(2), Duration.ofMinutes(90)));
+    }
+
+    @Test
+    void anApprovalTimeLimitLeftOutTakesItsDefault() throws IOException {
+        assertThat(ConfigLoader.load(write(ONE_UPSTREAM + "approvals:\n  approval_ttl: 5m\n")).approvalSettings())
+                .isEqualTo(new ApprovalSettings(Duration.ofHours(1), Duration.ofMinutes(5)));
+        assertThat(ConfigLoader.load(write(ONE_UPSTREAM + "approvals:\n  request_ttl: 3h\n")).approvalSettings())
+                .isEqualTo(new ApprovalSettings(Duration.ofHours(3), Duration.ofMinutes(15)));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @CsvSource(delimiter = '|', value = {
+        "request_ttl: 90         | approvals.request_ttl: '90' is not a duration: use whole minutes or hours, e.g. 15m or 1h",
+        "approval_ttl: 1h30m     | approvals.approval_ttl: '1h30m' is not a duration: use whole minutes or hours, e.g. 15m or 1h",
+        "request_ttl: 25h        | approvals.request_ttl (25h) must be between 1m and 24h",
+        "approval_ttl: 2h        | approvals.approval_ttl (2h) must not be longer than request_ttl (1h)",
+        "{request_ttl: 30m, approval_ttl: 31m} | approvals.approval_ttl (31m) must not be longer than request_ttl (30m)",
+    })
+    void rejectsInvalidApprovalTimeLimitsSayingWhichAndWhy(String section, String message) throws IOException {
+        String yaml = section.startsWith("{") ? "approvals: " + section : "approvals:\n  " + section;
+        Path path = write(ONE_UPSTREAM + yaml + "\n");
+
+        assertThatThrownBy(() -> ConfigLoader.load(path)).isInstanceOf(ConfigLoader.ConfigException.class)
+                .hasMessage(message);
+    }
+
+    @Test
+    void rejectsUnknownKeysInTheApprovalsSection() throws IOException {
+        Path path = write(ONE_UPSTREAM + "approvals:\n  request_tll: 2h\n");
+
+        assertThatThrownBy(() -> ConfigLoader.load(path)).isInstanceOf(ConfigLoader.ConfigException.class)
+                .hasMessageContaining("request_tll");
     }
 }

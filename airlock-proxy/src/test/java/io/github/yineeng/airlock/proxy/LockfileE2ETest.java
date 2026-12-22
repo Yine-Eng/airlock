@@ -216,9 +216,11 @@ class LockfileE2ETest {
         connect();
 
         Path policy = dir.resolve("policy.yaml");
-        assertThat(awaitLine(line -> line.startsWith("airlock: startup "))).isEqualTo(
+        assertThat(awaitLine(line -> line.startsWith("airlock: startup "))).matches(java.util.regex.Pattern.quote(
                 "airlock: startup policy=" + policy + " policySha256=" + Sha256.hex(Files.readAllBytes(policy))
-                        + " lockfile=" + lockfile + " lockfileSha256=" + Sha256.hex(Files.readAllBytes(lockfile)));
+                        + " lockfile=" + lockfile + " lockfileSha256=" + Sha256.hex(Files.readAllBytes(lockfile))
+                        + " decisions=" + dir.resolve("airlock.approvals").resolve("decisions") + " decisionsWritable=true")
+                + " instance=[0-9a-f]{12} requestTtl=1h approvalTtl=15m");
     }
 
     @Test

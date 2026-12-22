@@ -5,8 +5,8 @@ configured upstream MCP servers as subprocesses and connects to each of them ove
 call passes through one method, `AirlockProxy.handle`, where it is resolved, decided on, audited
 and forwarded.
 
-Status: M1 (policy engine). Approvals (M2) and the durable audit log (M3) are placeholders; they
-are marked below with the milestone that implements them.
+Status: M2 (human approval). The durable audit log (M3) is a placeholder, marked below. What
+airlock protects against, and what it does not, is in [security.md](security.md).
 
 ## Startup
 
@@ -21,12 +21,15 @@ airlock serve --config airlock.yaml
    5. compare each live definition with the lockfile:                  ToolLockfile.compare
         identical → served   changed or new → hidden   missing → warning
    6. check the policy against the locked input schemas                PolicyToolCheck
-   7. record the startup line: policy and lockfile, with the SHA-256   AuditSink.startup
-      of their bytes
-   8. serve
+   7. open the approvals folder <config base>.approvals/ (requests/,   ApprovalDesk
+      decisions/); warn if airlock can write decisions/
+   8. record the startup line: policy and lockfile with the SHA-256    AuditSink.startup
+      of their bytes, the decisions folder and whether airlock can
+      write it, this process's id, and the approval time limits
+   9. serve
 ```
 
-Any problem in steps 1–3 or 6 stops airlock with exit code 2; an upstream that fails to start
+Any problem in steps 1–3, 6 or 7 stops airlock with exit code 2; an upstream that fails to start
 stops it with exit code 1. `airlock lock` runs steps 1–4 and 6 against the live definitions and
 writes the lockfile instead of serving.
 
@@ -50,7 +53,9 @@ airlock-proxy: MCP server face (SDK StdioServerTransportProvider + McpSyncServer
    │   3. canonical form (RFC 8785) and SHA-256 fingerprint           CallFingerprint (ADR 0008)
    │   4. policy decision: ALLOW | DENY | REQUIRE_APPROVAL            PolicyEngine (ADR 0005, 0006)
    │      a tool blocked at runtime is denied (ADR 0009)
-   │   5. approval lookup / creation                                  [M2] (M1: not forwarded)
+   │   5. REQUIRE_APPROVAL only: hold the call, or find its decision  ApprovalDesk (ADR 0011)
+   │      held / rejected / too many waiting → refused with a message
+   │      approved → forwarded once; the approval is used up
    │   6. record the DECISION, fail closed on error                   AuditSink [M3: durable log]
    │   7. forward to upstream client, return result unchanged         UpstreamConnections
    │   8. record the RESULT                                           AuditSink [M3: durable log]
@@ -59,14 +64,32 @@ Upstream MCP servers (subprocesses, stdio): mock brokerage (M0), mock filesystem
 ```
 
 A refused call returns a tool error with a generic message and a reference; the details go only to
-the decision record (ADR 0010). If the fingerprint cannot be computed, or checking fails for any
-unexpected reason, the call is denied.
+the decision record (ADR 0010). If the fingerprint cannot be computed, the call cannot be held, or
+checking fails for any unexpected reason, the call is denied.
+
+## Approvals
+
+```
+airlock (ApprovalDesk)                 airlock.approvals/              a person (ApprovalFolder)
+  hold: write requests/<ref>.json ──►  requests/   ◄── read ────────  airlock pending / approve
+  retry: read decisions/<ref>.json ◄─  decisions/  ◄── write ───────  airlock approve / reject
+```
+
+- airlock writes `requests/` and only reads `decisions/`, so `decisions/` can be read-only to
+  airlock's user. Which calls are held, and whether an approval was used, lives in airlock's memory.
+- An approval counts only if it names the held ref, carries the fingerprint of the held call
+  (computed from the call text the person was shown), is dated after the call was held and not in
+  the future, and is younger than `approval_ttl`. Otherwise it is ignored with a warning on stderr.
+- How long a call has waited is measured with `System.nanoTime`. Files are written atomically
+  (temporary file, then rename) with the user's normal file permissions, since airlock and the
+  person deciding are meant to be different users.
 
 ## Components
 
 | Component | Module | Responsibility |
 |---|---|---|
 | `AirlockCli`, `ServeCommand`, `LockCommand` | airlock-proxy | Command line: `serve` and `lock`. |
+| `PendingCommand`, `DecisionCommand`, `Terminal`, `CliIo` | airlock-proxy | Command line: `pending`, `approve`, `reject`; the terminal a person confirms at. |
 | `GuardrailFiles`, `FileSnapshot`, `Guardrails` | airlock-proxy | Read the policy and lockfile once; keep each file's text and SHA-256 together. |
 | `ConfigLoader`, `AirlockConfig` | airlock-proxy | Strict YAML config: unknown or duplicate keys and invalid ids fail at startup. Resolves the policy and lockfile paths next to the config. |
 | `InboundMessageGate`, `JsonRpcEnvelope` | airlock-proxy | Check every raw inbound message before the SDK parses it. |
@@ -77,6 +100,10 @@ unexpected reason, the call is denied.
 | `PolicyLoader`, `PolicyEngine`, `PolicyToolCheck` | airlock-core | Parse the policy, decide each call, check rules against tool schemas. |
 | `CanonicalJson`, `Sha256`, `CallFingerprint` | airlock-core | RFC 8785 canonical form and fingerprints. |
 | `ToolLockfile` | airlock-core | Read, compare and write the lockfile. |
+| `ApprovalDesk` | airlock-core | airlock's side of approvals: hold calls, read decisions, single use, expiry. |
+| `ApprovalFolder` | airlock-core | The person's side: list waiting calls, check one, write a decision. |
+| `HeldCall`, `ApprovalDecision`, `ApprovalSettings` | airlock-core | The request and decision files, strictly parsed; the time limits. |
+| `AtomicFiles` | airlock-core | Write a file so readers never see it half written. |
 | `MockBrokerageServer`, `BrokerageState` | airlock-mock-brokerage | Deterministic in-memory upstream used by tests and demos. |
 
 airlock-core has no MCP dependency: it works on parsed JSON (maps, lists, strings, numbers).
@@ -98,11 +125,12 @@ airlock-core has no MCP dependency: it works on parsed JSON (maps, lists, string
 
 ## SDK behavior airlock depends on
 
-Verified against MCP Java SDK 2.1.0:
+Verified against MCP Java SDK 2.1.0 (and the first point also against 2.2.1):
 
 - **One bad inbound message ends the session.** The SDK stops reading when a line fails to parse,
   without replying (SDK issue #1172). `InboundMessageGate` answers such lines itself, so they never
-  reach the SDK.
+  reach the SDK. The SDK's legacy client has the same behavior, and also stops on an error reply
+  with `"id": null`; see ADR 0007, later findings.
 - **Unknown tool names never reach airlock code.** The SDK answers them with a JSON-RPC error.
   Such calls are rejected (which is safe) but cannot be recorded by the proxy as it stands.
 - **Arguments arrive as a parsed `Map<String, Object>`.** Duplicate keys are rejected earlier, by
@@ -136,3 +164,12 @@ Verified against MCP Java SDK 2.1.0:
   pass `amount <= 1000` are each allowed; limits across calls are not in v0.1.
 - **Records are not durable yet.** Startup, decision and result records are stderr lines until
   the hash-chained audit log of M3.
+- **Approvals need a separate user.** If airlock can write `decisions/`, so can anything running
+  as its user, an upstream included; airlock warns at startup. `airlock approve` requires a
+  terminal, which a program can fake, so the folder's permissions are the real protection.
+- **Held calls do not survive a restart.** Their request files stay until they expire and are
+  still listed by `airlock pending`; deciding on them has no effect.
+- **Decision files are never deleted.** airlock cannot write their folder; they are small, one per
+  decision, and a prune command is not in v0.1.
+- **Upstream lines are not gated.** A bad line from an upstream cuts airlock off from that upstream
+  (its calls time out and fail), because the SDK's client stops reading (ADR 0007).
