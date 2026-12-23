@@ -9,9 +9,11 @@ import io.modelcontextprotocol.json.McpJsonDefaults;
 import io.modelcontextprotocol.spec.McpSchema;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
 
@@ -20,6 +22,12 @@ import java.util.function.BiConsumer;
  * server. Closing this object stops every subprocess.
  */
 public final class UpstreamConnections implements AutoCloseable {
+
+    /**
+     * The most pages of tools airlock asks one upstream for. A server that keeps naming a next page
+     * would otherwise keep airlock starting forever, holding every page in memory.
+     */
+    static final int MAX_TOOL_PAGES = 100;
 
     private final Map<String, McpSyncClient> clients;
     private final AtomicBoolean closed = new AtomicBoolean();
@@ -85,27 +93,47 @@ public final class UpstreamConnections implements AutoCloseable {
     }
 
     /**
-     * Lists every upstream's tools, following pagination, keyed by server id in config order.
+     * Lists every upstream's tools, following pagination, keyed by server id in config order. A
+     * missing or empty next cursor ends the list, as in the SDK.
      *
-     * @throws UpstreamException if an upstream cannot list them; what it said is in the message, escaped
+     * @throws UpstreamException if an upstream cannot list them (what it said is in the message,
+     *     escaped), repeats a page cursor, or offers more than {@link #MAX_TOOL_PAGES}
+     *     pages
      */
     public Map<String, List<McpSchema.Tool>> listTools() {
         Map<String, List<McpSchema.Tool>> result = new LinkedHashMap<>();
-        clients.forEach((serverId, client) -> {
-            List<McpSchema.Tool> tools = new ArrayList<>();
-            String cursor = null;
+        clients.forEach((serverId, client) -> result.put(serverId, listTools(serverId, client)));
+        return result;
+    }
+
+    private static List<McpSchema.Tool> listTools(String serverId, McpSyncClient client) {
+        List<McpSchema.Tool> tools = new ArrayList<>();
+        Set<String> cursorsSeen = new HashSet<>();
+        String cursor = null;
+        for (int pages = 1; ; pages++) {
+            McpSchema.ListToolsResult page;
             try {
-                do {
-                    McpSchema.ListToolsResult page = client.listTools(cursor);
-                    tools.addAll(page.tools());
-                    cursor = page.nextCursor();
-                } while (cursor != null);
+                page = client.listTools(cursor);
             } catch (RuntimeException e) {
                 throw new UpstreamException(serverId, "could not list its tools", e);
             }
-            result.put(serverId, tools);
-        });
-        return result;
+            if (page.tools() != null) {
+                tools.addAll(page.tools());
+            }
+            cursor = page.nextCursor();
+            if (cursor == null || cursor.isEmpty()) {
+                return tools;
+            }
+            // The cursor itself is not quoted: the upstream chose it, and it could be any length.
+            if (!cursorsSeen.add(cursor)) {
+                throw new UpstreamException(serverId, "could not list its tools",
+                        "it repeated a page cursor after " + pages + " pages");
+            }
+            if (pages == MAX_TOOL_PAGES) {
+                throw new UpstreamException(serverId, "could not list its tools",
+                        "it offered more than " + MAX_TOOL_PAGES + " pages");
+            }
+        }
     }
 
     /** Calls a tool on an upstream server and returns its result unchanged. */

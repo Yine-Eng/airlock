@@ -153,7 +153,8 @@ Verified against MCP Java SDK 2.1.0 (and the first point also against 2.2.1):
   this (`validateToolInputs(false)`): the policy decides, and upstream servers still validate their
   own input.
 - **Tool change notifications.** The client receives an upstream's `notifications/tools/list_changed`
-  and re-lists all its tools (every page) before calling airlock's listener.
+  and re-lists all its tools (every page) before calling airlock's listener. It follows the
+  upstream's page cursors with no limit, on every notification.
 
 ## Known limitations
 
@@ -184,5 +185,10 @@ Verified against MCP Java SDK 2.1.0 (and the first point also against 2.2.1):
   still listed by `airlock pending`; deciding on them has no effect.
 - **Decision files are never deleted.** airlock cannot write their folder; they are small, one per
   decision, and a prune command is not in v0.1.
+- **The SDK's tool refetch has no page limit.** At startup airlock lists tools itself and stops
+  at a repeated page cursor or after 100 pages. While serving, the SDK refetches on each change
+  notification and follows cursors for as long as the upstream sends new ones, keeping every page
+  in memory. A hostile upstream can use that to grow airlock's memory until it fails; it cannot
+  change what airlock allows.
 - **Upstream lines are not gated.** A bad line from an upstream cuts airlock off from that upstream
   (its calls time out and fail), because the SDK's client stops reading (ADR 0007).

@@ -11,8 +11,22 @@ public final class UpstreamException extends RuntimeException {
 
     private static final long serialVersionUID = 1L;
 
+    /** The upstream failed with {@code cause}; its message, or its class if it has none, says why. */
     UpstreamException(String serverId, String what, Throwable cause) {
-        super("upstream '" + LogText.oneLine(serverId) + "' " + what + ": " + LogText.oneLine(cause.getMessage()),
-                cause);
+        super(message(serverId, what, describe(cause)), cause);
+    }
+
+    /** airlock found the problem itself, as {@code detail} says. */
+    UpstreamException(String serverId, String what, String detail) {
+        super(message(serverId, what, detail));
+    }
+
+    private static String message(String serverId, String what, String detail) {
+        return "upstream '" + LogText.oneLine(serverId) + "' " + what + ": " + LogText.oneLine(detail);
+    }
+
+    private static String describe(Throwable cause) {
+        String message = cause.getMessage();
+        return message == null || message.isBlank() ? cause.getClass().getName() : message;
     }
 }
