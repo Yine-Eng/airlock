@@ -390,6 +390,48 @@ class AuditRecordTest {
     }
 
     @Test
+    void storedBytesAreReadAsStrictUtf8AndGiveBackTheSameBytes() {
+        AuditRecord record = record(2, PREV, new CallResult("3f9c2a71b04e", "café__中文", 1, ResultOutcome.OK, 1));
+
+        assertThat(AuditRecord.parse(record.bytes())).isEqualTo(record);
+        assertThat(record.bytes()).isEqualTo(record.line().getBytes(StandardCharsets.UTF_8));
+    }
+
+    static Stream<Arguments> refusedBytes() {
+        byte[] good = RESULT.getBytes(StandardCharsets.UTF_8);
+        int at = RESULT.indexOf("brokerage");
+        return Stream.of(
+                // A byte that can never start a character.
+                Arguments.of("a stray continuation byte", splice(good, at, new byte[] {(byte) 0x80}), "not valid UTF-8"),
+                // "/" written in two bytes instead of one: decoders that accept it let one text have two encodings.
+                Arguments.of("an overlong encoding", splice(good, at, new byte[] {(byte) 0xC0, (byte) 0xAF}),
+                        "not valid UTF-8"),
+                // Half of a surrogate pair, encoded on its own.
+                Arguments.of("an encoded lone surrogate",
+                        splice(good, at, new byte[] {(byte) 0xED, (byte) 0xA0, (byte) 0x80}), "not valid UTF-8"),
+                Arguments.of("a character cut short", splice(good, at, new byte[] {(byte) 0xE4, (byte) 0xB8}),
+                        "not valid UTF-8"),
+                Arguments.of("a line over the limit", new byte[AuditRecord.MAX_LINE_BYTES + 1],
+                        "longer than 65536 bytes"));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("refusedBytes")
+    void storedBytesThatAreNotStrictUtf8OrTooLongAreRefused(String name, byte[] line, String problem) {
+        assertThatThrownBy(() -> AuditRecord.parse(line))
+                .isInstanceOf(AuditFormatException.class)
+                .hasMessage(problem);
+    }
+
+    private static byte[] splice(byte[] bytes, int at, byte[] inserted) {
+        byte[] out = new byte[bytes.length + inserted.length];
+        System.arraycopy(bytes, 0, out, 0, at);
+        System.arraycopy(inserted, 0, out, at, inserted.length);
+        System.arraycopy(bytes, at, out, at + inserted.length, bytes.length - at);
+        return out;
+    }
+
+    @Test
     void aRecordOfAnotherFormatVersionIsReportedAsUnsupportedNotAsDamaged() {
         assertThatThrownBy(() -> AuditRecord.parse(RESULT.replace("\"version\":1", "\"version\":2")))
                 .isInstanceOfSatisfying(AuditFormatException.class, e -> assertThat(e.unsupportedVersion()).isTrue())

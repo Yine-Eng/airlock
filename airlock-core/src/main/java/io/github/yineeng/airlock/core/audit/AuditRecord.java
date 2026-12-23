@@ -13,6 +13,10 @@ import io.github.yineeng.airlock.core.canonical.CanonicalJson;
 import io.github.yineeng.airlock.core.canonical.Sha256;
 import io.github.yineeng.airlock.core.policy.Decision;
 import java.math.BigInteger;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -57,6 +61,12 @@ public record AuditRecord(long seq, String prev, Instant time, String instance, 
 
     /** The first record's {@code prev}: 64 zeros, since no record comes before it. */
     public static final String GENESIS = "0".repeat(64);
+
+    /**
+     * The longest line airlock writes or reads, in bytes without the line break. Records are a few
+     * hundred bytes; the limit keeps a damaged file with no line breaks from being read into memory.
+     */
+    public static final int MAX_LINE_BYTES = 64 * 1024;
 
     /** UTC, always with three digits of milliseconds, so a time has exactly one way to be written. */
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss.SSS'Z'")
@@ -114,6 +124,35 @@ public record AuditRecord(long seq, String prev, Instant time, String instance, 
     /** The hash of a stored line, given without its line break. */
     public static String hash(String line) {
         return Sha256.hex(line);
+    }
+
+    /** The line's bytes as stored, without the line break: what is hashed and written. */
+    public byte[] bytes() {
+        return line().getBytes(StandardCharsets.UTF_8);
+    }
+
+    /**
+     * Reads a stored line from its bytes, given without the line break. The bytes must be valid
+     * UTF-8, at most {@link #MAX_LINE_BYTES} long, and then pass {@link #parse(String)}. Because that
+     * requires the line to be exactly what airlock writes, the record's {@link #bytes()} are then
+     * exactly these bytes.
+     *
+     * @throws AuditFormatException if they are not
+     */
+    public static AuditRecord parse(byte[] line) {
+        if (line.length > MAX_LINE_BYTES) {
+            throw AuditFormatException.invalid("longer than " + MAX_LINE_BYTES + " bytes");
+        }
+        String text;
+        try {
+            text = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(line)).toString();
+        } catch (CharacterCodingException e) {
+            throw AuditFormatException.invalid("not valid UTF-8");
+        }
+        return parse(text);
     }
 
     /** A time as records write it, such as {@code 2026-12-23T14:05:09.120Z}. */
