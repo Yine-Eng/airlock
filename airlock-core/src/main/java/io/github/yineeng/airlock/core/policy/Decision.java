@@ -27,7 +27,7 @@ public enum Decision {
     }
 
     /** Looks up a decision by its exact policy-file spelling. Case matters. */
-    static Optional<Decision> fromPolicyName(String name) {
+    public static Optional<Decision> fromPolicyName(String name) {
         return Arrays.stream(values()).filter(d -> d.policyName.equals(name)).findFirst();
     }
 
