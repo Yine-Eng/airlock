@@ -123,7 +123,9 @@ airlock-core has no MCP dependency: it works on parsed JSON (maps, lists, string
   line that looks like one of airlock's records, or redraw one in a terminal. Error reports that
   list several problems keep one problem per line, each escaped. Libraries' log records (the MCP
   SDK's above all) go through airlock's own SLF4J backend, which escapes them the same way
-  (ADR 0012).
+  (ADR 0012). Failures nothing else catches are reported the same way, each as one escaped line
+  with the exception indented below it: an upstream that cannot list its tools, a command that
+  fails unexpectedly, a thread that dies, and a bad command-line argument.
 - **Exit on stdin EOF.** The SDK client stops a stdio server with `Process.destroy()`, which on
   Windows terminates the process without running shutdown hooks. airlock and the mock servers
   therefore watch stdin and shut down (stopping their own subprocesses) when it closes. If airlock

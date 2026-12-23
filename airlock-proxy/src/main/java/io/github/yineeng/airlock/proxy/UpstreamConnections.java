@@ -31,7 +31,7 @@ public final class UpstreamConnections implements AutoCloseable {
 
     /**
      * Starts and initializes every upstream. If any upstream fails to start, the ones already
-     * started are stopped and the failure is rethrown.
+     * started are stopped and an {@link UpstreamException} says which one failed.
      */
     public static UpstreamConnections connect(List<AirlockConfig.Upstream> upstreams, Duration timeout) {
         Map<String, McpSyncClient> clients = new LinkedHashMap<>();
@@ -71,8 +71,7 @@ public final class UpstreamConnections implements AutoCloseable {
             client.initialize();
         } catch (RuntimeException e) {
             client.close();
-            throw new IllegalStateException(
-                    "upstream '" + upstream.id() + "' failed to start: " + LogText.oneLine(e.getMessage()), e);
+            throw new UpstreamException(upstream.id(), "failed to start", e);
         }
         return client;
     }
@@ -85,17 +84,25 @@ public final class UpstreamConnections implements AutoCloseable {
         this.toolsChanged = listener;
     }
 
-    /** Lists every upstream's tools, following pagination, keyed by server id in config order. */
+    /**
+     * Lists every upstream's tools, following pagination, keyed by server id in config order.
+     *
+     * @throws UpstreamException if an upstream cannot list them; what it said is in the message, escaped
+     */
     public Map<String, List<McpSchema.Tool>> listTools() {
         Map<String, List<McpSchema.Tool>> result = new LinkedHashMap<>();
         clients.forEach((serverId, client) -> {
             List<McpSchema.Tool> tools = new ArrayList<>();
             String cursor = null;
-            do {
-                McpSchema.ListToolsResult page = client.listTools(cursor);
-                tools.addAll(page.tools());
-                cursor = page.nextCursor();
-            } while (cursor != null);
+            try {
+                do {
+                    McpSchema.ListToolsResult page = client.listTools(cursor);
+                    tools.addAll(page.tools());
+                    cursor = page.nextCursor();
+                } while (cursor != null);
+            } catch (RuntimeException e) {
+                throw new UpstreamException(serverId, "could not list its tools", e);
+            }
             result.put(serverId, tools);
         });
         return result;

@@ -9,6 +9,7 @@ import io.github.yineeng.airlock.proxy.ConfigLoader;
 import io.github.yineeng.airlock.proxy.EofSignalingInputStream;
 import io.github.yineeng.airlock.proxy.Guardrails;
 import io.github.yineeng.airlock.proxy.UpstreamConnections;
+import io.github.yineeng.airlock.proxy.UpstreamException;
 import io.modelcontextprotocol.server.McpSyncServer;
 import java.io.IOException;
 import java.io.InputStream;
@@ -71,7 +72,7 @@ final class ServeCommand implements Callable<Integer> {
         UpstreamConnections connected;
         try {
             connected = UpstreamConnections.connect(cfg.upstreams(), upstreamTimeout);
-        } catch (IllegalStateException e) {
+        } catch (UpstreamException e) {
             System.err.println("airlock: " + e.getMessage());
             return 1;
         }
@@ -85,6 +86,10 @@ final class ServeCommand implements Callable<Integer> {
                 // The policy does not fit the approved tools. Closing the upstreams stops them.
                 System.err.println("airlock: " + e.getMessage());
                 return 2;
+            } catch (UpstreamException e) {
+                // An upstream started but could not list its tools.
+                System.err.println("airlock: " + e.getMessage());
+                return 1;
             }
             System.err.printf("airlock: serving %d upstream(s) over stdio%n", cfg.upstreams().size());
             stdinClosed.await();
