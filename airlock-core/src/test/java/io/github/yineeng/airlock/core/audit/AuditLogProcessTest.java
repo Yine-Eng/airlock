@@ -147,10 +147,10 @@ class AuditLogProcessTest {
         // Every record of each process, once, in the order that process wrote them.
         assertThat(tools(records, "aaaaaaaaaaaa")).containsExactlyElementsOf(numbered("aaaaaaaaaaaa", each));
         assertThat(tools(records, "bbbbbbbbbbbb")).containsExactlyElementsOf(numbered("bbbbbbbbbbbb", each));
-        // They really did write at the same time: the writer changes many times along the chain.
+        // They wrote at the same time and took turns: neither kept the other waiting for long.
         long switches = IntStream.range(1, records.size())
                 .filter(i -> !records.get(i).instance().equals(records.get(i - 1).instance())).count();
-        assertThat(switches).as("times the writer changed").isGreaterThan(10);
+        assertThat(switches).as("times the writer changed").isGreaterThan(each / 2);
     }
 
     @Test

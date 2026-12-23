@@ -23,27 +23,40 @@ import java.util.concurrent.locks.ReentrantLock;
  * from reading it. Inside one JVM, threads queue on a {@link ReentrantLock} first, because the
  * operating system's lock belongs to the whole process and cannot tell two threads apart.
  *
+ * <p>The operating system's lock is not fair: a process that releases it and asks again at once
+ * would nearly always win against a process that is waiting for it, and could keep it waiting until
+ * its timeout. So a process that has just released the lock waits {@value #GAP_MILLIS} ms before
+ * taking it again, and a waiting process tries every {@value #RETRY_MILLIS} ms, so it gets its turn.
+ *
  * <p>The operating system releases a process's file locks when it dies, however it dies, so a
  * killed writer never leaves the log locked.
  */
 final class AuditLock {
 
     /** How often to try again while another process holds the lock. */
-    private static final long RETRY_MILLIS = 5;
+    private static final long RETRY_MILLIS = 1;
 
-    /** One queue per lock file, for the threads of this JVM. */
-    private static final Map<Path, ReentrantLock> IN_THIS_JVM = new ConcurrentHashMap<>();
+    /** How long this process leaves the lock free after releasing it, so a waiting process can take it. */
+    private static final long GAP_MILLIS = 2;
+
+    /** This JVM's side of one lock file: a queue for its threads, and when it last released the lock. */
+    private static final class Turn {
+        final ReentrantLock queue = new ReentrantLock(true);
+        volatile long releasedAt = System.nanoTime() - TimeUnit.MILLISECONDS.toNanos(GAP_MILLIS);
+    }
+
+    private static final Map<Path, Turn> IN_THIS_JVM = new ConcurrentHashMap<>();
 
     private AuditLock() {
     }
 
     /** A held lock. Closing it releases the operating system's lock and then this JVM's. */
     static final class Held implements AutoCloseable {
-        private final ReentrantLock jvm;
+        private final Turn turn;
         private final FileChannel channel;
 
-        private Held(ReentrantLock jvm, FileChannel channel) {
-            this.jvm = jvm;
+        private Held(Turn turn, FileChannel channel) {
+            this.turn = turn;
             this.channel = channel;
         }
 
@@ -53,7 +66,8 @@ final class AuditLock {
                 // Closing the channel releases its lock.
                 channel.close();
             } finally {
-                jvm.unlock();
+                turn.releasedAt = System.nanoTime();
+                turn.queue.unlock();
             }
         }
     }
@@ -67,8 +81,8 @@ final class AuditLock {
      */
     static Held acquire(Path lockFile, Duration timeout) throws AuditWriteException, IOException {
         long deadline = System.nanoTime() + timeout.toNanos();
-        ReentrantLock jvm = IN_THIS_JVM.computeIfAbsent(lockFile.toAbsolutePath().normalize(),
-                path -> new ReentrantLock(true));
+        Turn turn = IN_THIS_JVM.computeIfAbsent(lockFile.toAbsolutePath().normalize(), path -> new Turn());
+        ReentrantLock jvm = turn.queue;
         try {
             if (!jvm.tryLock(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS)) {
                 throw busy(lockFile, timeout);
@@ -80,6 +94,10 @@ final class AuditLock {
         FileChannel channel = null;
         boolean held = false;
         try {
+            long gapLeft = turn.releasedAt + TimeUnit.MILLISECONDS.toNanos(GAP_MILLIS) - System.nanoTime();
+            if (gapLeft > 0) {
+                TimeUnit.NANOSECONDS.sleep(gapLeft);
+            }
             channel = FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
             while (true) {
                 FileLock lock;
@@ -91,7 +109,7 @@ final class AuditLock {
                 }
                 if (lock != null) {
                     held = true;
-                    return new Held(jvm, channel);
+                    return new Held(turn, channel);
                 }
                 if (System.nanoTime() >= deadline) {
                     throw busy(lockFile, timeout);
