@@ -256,16 +256,23 @@ public sealed interface AuditEvent
     /**
      * How a forwarded call ended. Each forwarded call gets at most one.
      *
+     * <p>{@code decision_seq} is the exact link to the call's decision: one ref can be in several
+     * decision records (held, then waiting, then approved), and only the one that let the call
+     * through has a result.
+     *
      * @param ref the call's ref, as in its decision record
      * @param tool the tool's name as airlock offers it
+     * @param decisionSeq the seq of the decision record that let the call through
      * @param outcome how it ended
      * @param latencyMs milliseconds from forwarding the call to its end
      */
-    record CallResult(String ref, String tool, ResultOutcome outcome, long latencyMs) implements AuditEvent {
+    record CallResult(String ref, String tool, long decisionSeq, ResultOutcome outcome, long latencyMs)
+            implements AuditEvent {
 
         public CallResult {
             ref = AuditChecks.ref(ref, "ref");
             tool = AuditChecks.text(tool, "tool");
+            AuditChecks.count(decisionSeq, 1, "decision_seq");
             Objects.requireNonNull(outcome, "outcome");
             AuditChecks.count(latencyMs, 0, "latency_ms");
         }
@@ -280,6 +287,7 @@ public sealed interface AuditEvent
             Map<String, Object> fields = new LinkedHashMap<>();
             fields.put("ref", ref);
             fields.put("tool", tool);
+            fields.put("decision_seq", decisionSeq);
             fields.put("outcome", outcome.json);
             fields.put("latency_ms", latencyMs);
             return fields;

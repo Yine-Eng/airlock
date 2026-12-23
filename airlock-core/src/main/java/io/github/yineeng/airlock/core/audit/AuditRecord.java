@@ -76,7 +76,7 @@ public record AuditRecord(long seq, String prev, Instant time, String instance, 
                     "lockfile_sha256", "decisions", "decisions_writable", "guardrails_writable",
                     "request_ttl_seconds", "approval_ttl_seconds"),
             "decision", List.of("ref", "tool", "decision", "rules", "reason", "call_sha256", "approval"),
-            "result", List.of("ref", "tool", "outcome", "latency_ms"),
+            "result", List.of("ref", "tool", "decision_seq", "outcome", "latency_ms"),
             "torn", List.of("offset", "length", "sha256"),
             "stop", List.of());
 
@@ -88,6 +88,9 @@ public record AuditRecord(long seq, String prev, Instant time, String instance, 
         time = Objects.requireNonNull(time, "time").truncatedTo(ChronoUnit.MILLIS);
         instance = AuditChecks.ref(instance, "instance");
         Objects.requireNonNull(event, "event");
+        if (event instanceof CallResult result && result.decisionSeq() >= seq) {
+            throw new IllegalArgumentException("decision_seq: must be the seq of an earlier record");
+        }
     }
 
     /** The record as stored, without the line break. */
@@ -182,7 +185,7 @@ public record AuditRecord(long seq, String prev, Instant time, String instance, 
                             new IllegalArgumentException("decision: must be one of allow, require_approval, deny")),
                     fields.texts("rules"), fields.text("reason"), fields.nullableText("call_sha256"),
                     approval(fields.nullableObject("approval")));
-            case "result" -> new CallResult(fields.text("ref"), fields.text("tool"),
+            case "result" -> new CallResult(fields.text("ref"), fields.text("tool"), fields.count("decision_seq"),
                     ResultOutcome.of(fields.text("outcome")).orElseThrow(() ->
                             new IllegalArgumentException("outcome: must be one of ok, error, unknown")),
                     fields.count("latency_ms"));

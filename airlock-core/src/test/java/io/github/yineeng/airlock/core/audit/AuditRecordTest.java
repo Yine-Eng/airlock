@@ -108,9 +108,9 @@ class AuditRecordTest {
                                 + "\"reason\":\"requires approval by rule big-transfers\",\"ref\":\"7d0e5b8a9c21\","
                                 + "\"rules\":[\"big-transfers\"],"
                                 + tail(2, "decision").replace("\"type\"", "\"tool\":\"brokerage__transfer\",\"type\"")),
-                Arguments.of("result", record(3, PREV, new CallResult("3f9c2a71b04e", "brokerage__transfer",
+                Arguments.of("result", record(3, PREV, new CallResult("3f9c2a71b04e", "brokerage__transfer", 2,
                                 ResultOutcome.OK, 42)),
-                        "{\"instance\":\"" + INSTANCE + "\",\"latency_ms\":42,\"outcome\":\"ok\","
+                        "{\"decision_seq\":2,\"instance\":\"" + INSTANCE + "\",\"latency_ms\":42,\"outcome\":\"ok\","
                                 + "\"prev\":\"" + PREV + "\",\"ref\":\"3f9c2a71b04e\","
                                 + tail(3, "result").replace("\"type\"", "\"tool\":\"brokerage__transfer\",\"type\"")),
                 Arguments.of("torn", record(4, PREV, new Torn(81234, 117, "a1".repeat(32))),
@@ -137,7 +137,7 @@ class AuditRecordTest {
         @Test
         void aRecordsHashIsTheSha256OfItsLinesUtf8Bytes() throws Exception {
             // Non-ASCII text is stored as UTF-8, as RFC 8785 says, and hashed as stored.
-            AuditRecord record = record(2, PREV, new CallResult("3f9c2a71b04e", "café__中文", ResultOutcome.OK, 1));
+            AuditRecord record = record(2, PREV, new CallResult("3f9c2a71b04e", "café__中文", 1, ResultOutcome.OK, 1));
             byte[] bytes = record.line().getBytes(StandardCharsets.UTF_8);
 
             String expected = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
@@ -153,10 +153,10 @@ class AuditRecordTest {
 
         @Test
         void anyChangeToARecordChangesItsHash() {
-            AuditRecord record = record(3, PREV, new CallResult("3f9c2a71b04e", "brokerage__transfer",
+            AuditRecord record = record(3, PREV, new CallResult("3f9c2a71b04e", "brokerage__transfer", 2,
                     ResultOutcome.OK, 42));
 
-            assertThat(record(3, PREV, new CallResult("3f9c2a71b04e", "brokerage__transfer", ResultOutcome.OK, 43))
+            assertThat(record(3, PREV, new CallResult("3f9c2a71b04e", "brokerage__transfer", 2, ResultOutcome.OK, 43))
                     .hash()).isNotEqualTo(record.hash());
             assertThat(record(3, "5e".repeat(32), record.event()).hash()).isNotEqualTo(record.hash());
         }
@@ -180,7 +180,7 @@ class AuditRecordTest {
                     record(2, PREV, new CallDecision("3f9c2a71b04e", sneaky, Decision.REQUIRE_APPROVAL,
                             List.of(sneaky), sneaky, null,
                             new Approval(ApprovalOutcome.REJECTED, null, sneaky, TIME))),
-                    record(3, PREV, new CallResult("3f9c2a71b04e", sneaky, ResultOutcome.ERROR, 0)));
+                    record(3, PREV, new CallResult("3f9c2a71b04e", sneaky, 2, ResultOutcome.ERROR, 0)));
 
             for (AuditRecord record : records) {
                 String line = record.line();
@@ -241,8 +241,10 @@ class AuditRecordTest {
                     .hasMessage("prev: must be 64 lowercase hex digits");
             assertThatThrownBy(() -> new AuditRecord(1, PREV, TIME, "9a8b7c6d5e4", new Stop()))
                     .hasMessage("instance: must be 12 lowercase hex digits");
-            assertThatThrownBy(() -> new CallResult("3f9c2a71b04e", "t", ResultOutcome.OK, -1))
+            assertThatThrownBy(() -> new CallResult("3f9c2a71b04e", "t", 2, ResultOutcome.OK, -1))
                     .hasMessageStartingWith("latency_ms: must be a whole number from 0");
+            assertThatThrownBy(() -> new CallResult("3f9c2a71b04e", "t", 0, ResultOutcome.OK, 1))
+                    .hasMessageStartingWith("decision_seq: must be a whole number from 1");
             assertThatThrownBy(() -> new Torn(0, 0, "a1".repeat(32)))
                     .hasMessageStartingWith("length: must be a whole number from 1");
             // Larger numbers would not survive every JSON reader exactly.
@@ -258,6 +260,17 @@ class AuditRecordTest {
                     null, null)).hasMessage("approval: must be given exactly when the decision is require_approval");
             assertThatThrownBy(() -> new CallDecision("3f9c2a71b04e", "t", Decision.ALLOW, List.of(), "r",
                     null, held)).hasMessage("approval: must be given exactly when the decision is require_approval");
+        }
+
+        @Test
+        void aResultPointsBackToAnEarlierRecord() {
+            CallResult result = new CallResult("3f9c2a71b04e", "t", 3, ResultOutcome.OK, 1);
+
+            assertThat(new AuditRecord(4, PREV, TIME, INSTANCE, result).event()).isEqualTo(result);
+            assertThatThrownBy(() -> new AuditRecord(3, PREV, TIME, INSTANCE, result))
+                    .hasMessage("decision_seq: must be the seq of an earlier record");
+            assertThatThrownBy(() -> new AuditRecord(2, PREV, TIME, INSTANCE, result))
+                    .hasMessage("decision_seq: must be the seq of an earlier record");
         }
 
         @Test
@@ -314,7 +327,7 @@ class AuditRecordTest {
     // ---- reading lines back ------------------------------------------------------------------------
 
     /** A stored result line, to change in the tests below. */
-    private static final String RESULT = record(3, PREV, new CallResult("3f9c2a71b04e", "brokerage__transfer",
+    private static final String RESULT = record(3, PREV, new CallResult("3f9c2a71b04e", "brokerage__transfer", 2,
             ResultOutcome.OK, 42)).line();
 
     static Stream<Arguments> refusedLines() {
@@ -360,6 +373,8 @@ class AuditRecordTest {
                         "time: must be a UTC time"),
                 Arguments.of("an impossible date", RESULT.replace(TIME_TEXT, "2026-02-30T14:05:09.120Z"),
                         "time: must be a UTC time"),
+                Arguments.of("a result pointing at itself", RESULT.replace("\"decision_seq\":2", "\"decision_seq\":3"),
+                        "decision_seq: must be the seq of an earlier record"),
                 Arguments.of("an approval without who approved", approved.replace("\"by\":\"sampson\"", "\"by\":null"),
                         "approval: by and decided_at are given exactly when"),
                 Arguments.of("an approval with an extra key", approved.replace("{\"by\"", "{\"note\":1,\"by\""),
