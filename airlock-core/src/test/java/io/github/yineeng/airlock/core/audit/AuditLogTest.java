@@ -152,8 +152,11 @@ class AuditLogTest {
 
         @Test
         void manyThreadsAndTwoWritersInOneJvmNeverMixRecords() throws Exception {
-            AuditLog first = open(ME);
-            AuditLog second = open(OTHER);
+            // Each record's time limit includes its wait in the queue, which grows with eight threads
+            // on a slow disk. This test is about mixing, not time limits, so it allows plenty.
+            Duration plenty = Duration.ofSeconds(60);
+            AuditLog first = AuditLog.open(folder, ME, START, notices::add, clock, plenty, AuditLog.DIRECT);
+            AuditLog second = AuditLog.open(folder, OTHER, START, notices::add, clock, plenty, AuditLog.DIRECT);
             int threads = 8;
             int each = 50;
             ExecutorService pool = Executors.newFixedThreadPool(threads);
