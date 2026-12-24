@@ -1,6 +1,6 @@
 # Security: what airlock protects against, and what it does not
 
-This is airlock's threat model for v0.1 as it stands after M2 (human approval). It says what
+This is airlock's threat model for v0.1 as it stands after M3 (the audit log). It says what
 airlock is trusted to do, under which setup, and where its protection ends. No part of it should be
 read as "airlock makes an agent safe"; it makes specific things impossible or visible.
 
@@ -48,7 +48,13 @@ guardrail files (see the checklist below):
 - **The agent learns nothing about the policy from a refusal.** It gets a fixed message and a
   reference; the rule and the reason go only to the record. (ADR 0010)
 - **airlock fails closed.** If a call cannot be checked, fingerprinted or held, it is denied. If its
-  decision cannot be recorded, it is not forwarded.
+  decision cannot be written to the audit log, it is not forwarded; if the log cannot be opened,
+  airlock does not start.
+- **Every forwarded call is on disk first.** Its decision record is written and forced to disk
+  before the call goes to the upstream, and its result after. (ADR 0013)
+- **Changes to the audit log show.** A record that is changed, removed, moved or inserted, or that
+  no airlock could have written, makes `airlock verify` report the log as damaged, unless every
+  record after it is rewritten too (see below). A crash or a full disk does not damage the log.
 - **A bad message cannot end the session.** Malformed input gets an error reply; the session stays
   open. (ADR 0007)
 - **Records never contain argument values.** Decision records hold a fingerprint of the arguments,
@@ -61,13 +67,18 @@ guardrail files (see the checklist below):
   at startup (`decisionsWritable=true`). Use the Docker image, or a separate user.
 - **The terminal check is a speed bump.** `airlock approve` needs an interactive terminal, but a
   program can fake one. It stops casual misuse; the folder permissions are the actual protection.
-- **Records are not tamper-evident or durable.** Startup, decision and result records are lines on
-  stderr; whoever controls that output can drop or change them. The hash-chained audit log is M3.
-  What an upstream or a file can put into a line is escaped, so it cannot add lines of its own.
+- **Without a saved head, a cut or a full rewrite looks intact.** The chain shows a change in the
+  middle of the log. It cannot show records cut from the end, or a log rewritten from its first
+  record on, because the result is again a valid chain. Only a head saved earlier catches that:
+  `airlock verify --expect-head <seq>:<sha256>`. Save heads where airlock's user cannot write.
+- **airlock's user can rewrite the audit log.** airlock has to write the log, so anything running
+  as its user, an upstream included, can rewrite it as well. That is the case a saved head catches.
+- **A missing stop record proves nothing.** A client that kills airlock, as most do on Windows,
+  leaves no stop record, so `verify` only notes it. Calls running at that moment have no result.
 - **The guardrail files are not protected by airlock.** Whoever can write the policy, the lockfile
-  or the config controls airlock from its next start. The startup record carries the SHA-256 of the
-  policy and lockfile, so a change shows in the log. Refusing files that others can write is
-  planned for M3.
+  or the config controls airlock from its next start. The start record carries the SHA-256 of all
+  three, as parsed, and which of them airlock's user can write, so a change shows in the log.
+  Refusing files that others can write follows in its own change.
 - **Upstream servers are not sandboxed.** A malicious upstream can do anything airlock's user can,
   apart from approving calls. Choose upstreams as you would any program you run, and pin their
   versions.
@@ -85,8 +96,8 @@ guardrail files (see the checklist below):
   fail; it does not affect the policy. (ADR 0007, later findings)
 - **Calls to tool names the agent was never shown are not recorded.** The MCP library rejects them
   before airlock's code runs. They never execute.
-- **A call in flight when airlock shuts down** may or may not have taken effect upstream; it is
-  recorded as an error.
+- **A call in flight when airlock stops** may or may not have taken effect upstream. airlock waits
+  2 seconds for it, then records it as `unknown`; so is a call that timed out.
 
 ## Deployment checklist
 
@@ -98,4 +109,6 @@ guardrail files (see the checklist below):
    shown before typing its reference.
 4. Review every `airlock lock` change before committing the lockfile, and pin upstream versions.
 5. Keep `approval_ttl` short; the default is 15 minutes.
-6. Keep airlock's stderr: it is the only record of decisions until M3.
+6. Keep the audit folder on storage that outlives airlock (in Docker: a named volume), run
+   `airlock verify` regularly, and save the head it prints where airlock's user cannot write. Check
+   with `--expect-head` against the last saved head.

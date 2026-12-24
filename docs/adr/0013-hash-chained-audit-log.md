@@ -1,7 +1,7 @@
 # ADR 0013: A hash-chained audit log, shared by every airlock process
 
-Status: accepted (M3). This record covers the format and the writer; how the proxy uses the log
-and the `airlock verify` command are added as they are built.
+Status: accepted (M3). It covers the format, the writer, how airlock uses the log, and
+`airlock verify`.
 
 ## Context
 
@@ -58,6 +58,40 @@ otherwise, or if forcing fails, the log is broken and refuses every record until
 locks on it, and a lock on the log would stop `verify` from reading it on Windows. A process that
 has just released it leaves it free for 2 ms, so another process waiting for it gets its turn.
 
+**How airlock uses the log.** `airlock serve` opens the log after its startup checks and before it
+serves anything; if the log cannot be opened, airlock exits with code 1. The start record holds
+the airlock version, the config, policy and lockfile with the SHA-256 of the bytes that were
+parsed (each file is read once), where approvals are read from, which of the three files
+airlock's own user can write (`guardrails_writable`), and the approval time limits. stderr gets one
+line per record, ending in `record=<seq>:<sha256>`, and a head right after the start record, so
+there is an anchor even if airlock is killed later.
+
+- Every decision is recorded before anything is forwarded. A decision that is not written refuses
+  that call only; the agent is told the call was not made and given its reference. Once the log is
+  broken, every call is refused until airlock restarts.
+- An approved call whose decision is not written is refused, and its approval is **spent**: the
+  approval was used up when the call was checked, and is not given back, so one approval can never
+  let two calls through, nor a call through without a record. The person approves again.
+- Each forwarded call gets one result: `ok`, `error` (the upstream answered with an error) or
+  `unknown` (no answer, as on a timeout: the call may or may not have run). A result that cannot
+  be written is reported on stderr; the call has run, so its real result still goes to the agent.
+
+**Stopping.** When the client hangs up, or airlock is told to stop, it takes no new calls, waits up
+to 2 seconds for calls still running, records the rest as `unknown`, then writes the stop record.
+A result that arrives after that is reported on stderr and never written, so no call has two
+results. A killed airlock writes no stop record; on Windows that is how most sessions end, which
+is why a missing stop record is a note, never damage.
+
+**`airlock verify`** checks the log on its own, sharing no code with the writer apart from the
+record format, so one mistake cannot hide in both. It reads only: it takes the lock shared just
+long enough to read the file's length, creates and changes no file, and works for a user who can
+only read the audit folder. It checks every line on its bytes, the chain, sealed half-lines, that
+each result belongs to one earlier forwarded decision of the same ref, tool and instance, and what
+makes a record possible (above). Exit codes: 0 intact; 1 damaged, or the `--expect-head` given is
+missing or changed; 2 not checked in full (no log, no records, a half-written last line, a newer
+format, or the log stayed locked). Runs with no stop record and calls with no result are counted,
+and only the latest few listed.
+
 ## Recovering by hand
 
 If the last complete line is not a valid record, airlock refuses to start, because it cannot
@@ -86,3 +120,5 @@ interleave and break the chain.
 - A full disk makes airlock refuse calls (fail closed) until there is space, then it goes on by
   itself.
 - Each record costs a forced write: fine at the pace tool calls arrive.
+- The log belongs to airlock's user, so anything running as that user, an upstream included, can
+  rewrite it. A rewrite is found only against a head saved somewhere that user cannot write.

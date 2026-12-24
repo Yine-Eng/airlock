@@ -5,14 +5,15 @@ configured upstream MCP servers as subprocesses and connects to each of them ove
 call passes through one method, `AirlockProxy.handle`, where it is resolved, decided on, audited
 and forwarded.
 
-Status: M2 (human approval). The durable audit log (M3) is a placeholder, marked below. What
-airlock protects against, and what it does not, is in [security.md](security.md).
+Status: M3 (the audit log). What airlock protects against, and what it does not, is in
+[security.md](security.md).
 
 ## Startup
 
 ```
 airlock serve --config airlock.yaml
-   1. load airlock.yaml (strict)                                      ConfigLoader
+   1. read airlock.yaml once; parse and fingerprint the same bytes    ConfigLoader, FileSnapshot
+      (strict)
    2. read policy.yaml and airlock.lock once each; parse and           GuardrailFiles, FileSnapshot
       fingerprint the same bytes
    3. parse the policy; parse the lockfile and recompute every         PolicyLoader, ToolLockfile
@@ -23,14 +24,16 @@ airlock serve --config airlock.yaml
    6. check the policy against the locked input schemas                PolicyToolCheck
    7. open the approvals folder <config base>.approvals/ (requests/,   ApprovalDesk
       decisions/); warn if airlock can write decisions/
-   8. record the startup line: policy and lockfile with the SHA-256    AuditSink.startup
-      of their bytes, the decisions folder and whether airlock can
-      write it, this process's id, and the approval time limits
+   8. open the audit log <config base>.audit/audit.jsonl and write     AuditTrail, AuditLog
+      the start record: config, policy and lockfile with the SHA-256
+      of their bytes, which of them airlock's user can write, the
+      decisions folder and whether airlock can write it, this
+      process's id and the approval time limits; print the head
    9. serve
 ```
 
-Any problem in steps 1–3, 6 or 7 stops airlock with exit code 2; an upstream that fails to start
-stops it with exit code 1. `airlock lock` runs steps 1–4 and 6 against the live definitions and
+Any problem in steps 1–3, 6 or 7 stops airlock with exit code 2; an upstream that fails to start,
+or an audit log that cannot be opened, stops it with exit code 1. `airlock lock` runs steps 1–4 and 6 against the live definitions and
 writes the lockfile instead of serving.
 
 ## Request path
@@ -56,9 +59,11 @@ airlock-proxy: MCP server face (SDK StdioServerTransportProvider + McpSyncServer
    │   5. REQUIRE_APPROVAL only: hold the call, or find its decision  ApprovalDesk (ADR 0011)
    │      held / rejected / too many waiting → refused with a message
    │      approved → forwarded once; the approval is used up
-   │   6. record the DECISION, fail closed on error                   AuditSink [M3: durable log]
+   │   6. write the DECISION record and force it to disk;              AuditTrail, AuditLog
+   │      not written → refused, nothing forwarded (ADR 0013)
    │   7. forward to upstream client, return result unchanged         UpstreamConnections
-   │   8. record the RESULT                                           AuditSink [M3: durable log]
+   │   8. write the RESULT record: ok, error or unknown; if it         AuditTrail, AuditLog
+   │      cannot be written, say so on stderr and still return it
    ▼
 Upstream MCP servers (subprocesses, stdio): mock brokerage (M0), mock filesystem (M4)
 ```
@@ -66,6 +71,24 @@ Upstream MCP servers (subprocesses, stdio): mock brokerage (M0), mock filesystem
 A refused call returns a tool error with a generic message and a reference; the details go only to
 the decision record (ADR 0010). If the fingerprint cannot be computed, the call cannot be held, or
 checking fails for any unexpected reason, the call is denied.
+
+## The audit log
+
+```
+airlock serve (AuditTrail → AuditLog)        airlock.audit/                 airlock verify (AuditVerifier)
+  one writer thread per process: under   ──► audit.lock   (shared lock) ◄── reads the length under
+  the lock, check its own last record,       audit.jsonl                ◄── a shared lock, then
+  seal a half-written line, append,                                         every line, read only
+  force to disk
+```
+
+- One RFC 8785 JSON line per record, each holding the SHA-256 of the line before it. Records:
+  `start`, `decision`, `result`, `torn` (seals a half-written line a crash left), `stop`.
+- A decision not written refuses that call; a broken log (for example deleted while airlock runs)
+  refuses every call until restart. Stopping takes no new calls, waits 2 s, records running calls
+  as `unknown`, then writes `stop`.
+- `airlock verify` shares no code with the writer. Exit codes 0 intact, 1 damaged, 2 not checked in
+  full. The whole design is in ADR 0013.
 
 ## Approvals
 
@@ -90,7 +113,7 @@ airlock (ApprovalDesk)                 airlock.approvals/              a person 
 
 | Component | Module | Responsibility |
 |---|---|---|
-| `AirlockCli`, `ServeCommand`, `LockCommand` | airlock-proxy | Command line: `serve` and `lock`. |
+| `AirlockCli`, `ServeCommand`, `LockCommand`, `VerifyCommand` | airlock-proxy | Command line: `serve`, `lock` and `verify`. |
 | `PendingCommand`, `DecisionCommand`, `Terminal`, `CliIo` | airlock-proxy | Command line: `pending`, `approve`, `reject`; the terminal a person confirms at. |
 | `GuardrailFiles`, `FileSnapshot`, `Guardrails` | airlock-proxy | Read the policy and lockfile once; keep each file's text and SHA-256 together. |
 | `ConfigLoader`, `AirlockConfig` | airlock-proxy | Strict YAML config: unknown or duplicate keys and invalid ids fail at startup. Resolves the policy and lockfile paths next to the config. |
@@ -98,7 +121,7 @@ airlock (ApprovalDesk)                 airlock.approvals/              a person 
 | `UpstreamConnections` | airlock-proxy | One SDK `McpSyncClient` + `StdioClientTransport` per upstream; tool listing, calls, tool change notifications. |
 | `UpstreamTools`, `ToolRegistry` | airlock-proxy | Exposed names (ADR 0004) and exact lookup from exposed name to `(serverId, upstreamName)`. |
 | `AirlockProxy` | airlock-proxy | MCP server face; startup comparison and the request path above. |
-| `AuditSink` | airlock-proxy | Provisional record of startup, decisions and results as stderr lines; replaced in M3. |
+| `AuditSink`, `AuditTrail` | airlock-proxy | What the proxy records; `AuditTrail` writes it to the audit log and stderr, and refuses calls it cannot record. |
 | `AirlockLogProvider`, `AirlockLogger` | airlock-proxy | SLF4J backend for the libraries' own log records: WARN and above, escaped, to stderr (ADR 0012). |
 | `PolicyLoader`, `PolicyEngine`, `PolicyToolCheck` | airlock-core | Parse the policy, decide each call, check rules against tool schemas. |
 | `CanonicalJson`, `Sha256`, `CallFingerprint` | airlock-core | RFC 8785 canonical form and fingerprints. |
@@ -107,6 +130,9 @@ airlock (ApprovalDesk)                 airlock.approvals/              a person 
 | `ApprovalFolder` | airlock-core | The person's side: list waiting calls, check one, write a decision. |
 | `HeldCall`, `ApprovalDecision`, `ApprovalSettings` | airlock-core | The request and decision files, strictly parsed; the time limits. |
 | `AtomicFiles` | airlock-core | Write a file so readers never see it half written. |
+| `AuditLog`, `AuditLock`, `LogTail` | airlock-core | The audit log writer: one thread, a lock file shared by processes, sealing half-written lines. |
+| `AuditRecord`, `AuditEvent` | airlock-core | The record format: strict parsing, canonical bytes. |
+| `AuditVerifier`, `AuditReport`, `AuditHead` | airlock-core | Check a whole log; what was found; a saved head. |
 | `MockBrokerageServer`, `BrokerageState` | airlock-mock-brokerage | Deterministic in-memory upstream used by tests and demos. |
 
 airlock-core has no MCP dependency: it works on parsed JSON (maps, lists, strings, numbers).
@@ -167,17 +193,17 @@ Verified against MCP Java SDK 2.1.0 (and the first point also against 2.2.1):
   against the policy. Inspecting results is a later milestone.
 - **The lockfile is not signed.** Anyone who can write the lockfile and the policy can approve
   anything, as with any configuration file. Hand edits that do not recompute the fingerprint are
-  caught at startup. The startup record carries the SHA-256 of both files, so a changed file shows
-  in the log from the first start that used it. Refusing world-writable guardrail files is planned
-  for M3.
+  caught at startup. The start record carries the SHA-256 of both files, so a changed file shows
+  in the log from the first start that used it. Refusing world-writable guardrail files follows in
+  its own change.
 - **The tool list is fixed at startup.** airlock advertises `listChanged: false`. A tool an
   upstream adds while airlock runs is ignored, and a changed one is blocked (ADR 0009); both need
   `airlock lock` and a restart. A tool an upstream removes is still advertised and fails upstream
   when called.
 - **Each call is decided alone.** Rules see one call's arguments. Many small transfers that each
   pass `amount <= 1000` are each allowed; limits across calls are not in v0.1.
-- **Records are not durable yet.** Startup, decision and result records are stderr lines until
-  the hash-chained audit log of M3.
+- **The audit log needs a saved head.** A log cut at the end or rewritten from the start is again
+  a valid chain; only `verify --expect-head` with a head saved elsewhere finds that.
 - **Approvals need a separate user.** If airlock can write `decisions/`, so can anything running
   as its user, an upstream included; airlock warns at startup. `airlock approve` requires a
   terminal, which a program can fake, so the folder's permissions are the real protection.
