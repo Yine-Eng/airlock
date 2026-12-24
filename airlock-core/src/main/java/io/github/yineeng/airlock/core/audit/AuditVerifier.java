@@ -42,8 +42,9 @@ import tools.jackson.databind.json.JsonMapper;
  *   <li><b>Results</b>: each result names an earlier decision of the same ref, tool and airlock
  *       instance whose call was forwarded, and each decision has at most one result.
  *   <li><b>Instances</b>: an airlock instance starts once. Its decisions, results and stop come
- *       after its start and before its stop. Only a torn record may come before the start of the
- *       instance that wrote it, and then that start must follow it at once.
+ *       after its start and before its stop. A torn record may also come from an instance with no
+ *       start record: a starting airlock writes its torn record and its start in one write, and a
+ *       power cut can keep the first and lose the second. It may not come after its instance stopped.
  * </ul>
  *
  * <p>From a record of an unknown format version on, what records say is not checked, but the chain
@@ -215,8 +216,6 @@ public final class AuditVerifier {
         private final Map<String, Long> started = new HashMap<>();
         /** Instances that stopped, with the seq of their stop. */
         private final Map<String, Long> stopped = new HashMap<>();
-        /** The instance of a torn record that came before its start, while that start is still to come. */
-        private String tornBefore;
         /** The first record of an unknown version; from it on only the chain is checked. */
         private Line unknown;
         private String unknownMessage;
@@ -247,10 +246,6 @@ public final class AuditVerifier {
                     record(current);
                     current = next;
                 }
-            }
-            if (outcome == null && tornBefore != null && lines.unfinished == null) {
-                fail("the log ends in a torn record from airlock " + tornBefore + ", which never started:"
-                        + " a writer always follows such a torn record with its start record");
             }
             if (outcome == null && lines.shrank) {
                 fail("the log got shorter while it was checked: it was cut");
@@ -419,23 +414,13 @@ public final class AuditVerifier {
 
         /**
          * Whether the record's airlock instance could have written it: a start from an instance that
-         * never started before; anything else from an instance that started and has not stopped,
-         * except a torn record just before its instance's start.
+         * never started before; a torn record from an instance that has not stopped, started or not;
+         * anything else from an instance that started and has not stopped.
          */
         private boolean byItsInstance(Line line, AuditRecord record) {
             String instance = record.instance();
             String what = line.where() + ", record " + record.seq() + ": airlock " + instance;
-            boolean isStart = record.event() instanceof Start;
-            if (tornBefore != null) {
-                String torn = tornBefore;
-                tornBefore = null;
-                if (!isStart || !instance.equals(torn)) {
-                    fail(line.where() + ", record " + record.seq() + ": the torn record before it came from airlock "
-                            + torn + ", which had not started, so the next record must be that airlock's start");
-                    return false;
-                }
-            }
-            if (isStart) {
+            if (record.event() instanceof Start) {
                 Long before = started.get(instance);
                 if (before != null) {
                     fail(what + " starts a second time (it started in record " + before + ")");
@@ -447,7 +432,7 @@ public final class AuditVerifier {
                 return true;
             }
             if (record.event() instanceof Torn && !started.containsKey(instance)) {
-                tornBefore = instance;
+                // Its start record may have been lost in the same power cut.
                 return true;
             }
             Long stop = stopped.get(instance);

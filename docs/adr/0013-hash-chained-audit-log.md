@@ -28,9 +28,17 @@ newer version hides nothing: the next line's `prev` still has to match its bytes
 intact to the end is reported as "not supported".
 
 **What makes a record possible.** An airlock instance starts once. Its decisions, results and
-stop come after its start and before its stop; anything else is damage. The one exception is a
-`torn` record, which a starting airlock writes just before its own start record, so that start
-must follow it at once. A log with no records is reported as having none, not as intact.
+stop come after its start and before its stop; anything else is damage. A `torn` record may also
+come from an instance with no start record, anywhere, with nothing required after it: a starting
+airlock writes its torn record and its start record in one write, and a power cut can keep the
+first and lose the second. A torn record from an instance that already stopped is damage. A log
+with no records is reported as having none, not as intact.
+
+The one power cut that does leave damage is a cut inside that seal: when the half-written line got
+the line break that ends it, but the torn record did not get all of its own. The half-line is
+then a complete line that is not a record, and nothing seals it. airlock refuses to start on it,
+and `verify` reports it, until it is recovered by hand (below). Cutting the write at every byte
+position, and starting airlock after each, gives damage only in that range.
 
 **Writing.** All file and lock work happens on one writer thread per log, so an interrupt can
 neither lose a record nor break the log. A record may wait 5 seconds in all, behind other records
@@ -115,8 +123,8 @@ interleave and break the chain.
   after it is rewritten too. Anchors outside the file (the head on stderr, `verify --expect-head`)
   are needed to catch a full rewrite or records cut from the end.
 - A crash never costs more than the record being written, and leaves nothing that stops the next
-  start, except a crash during the very write that seals a half-line, which needs the steps
-  above.
+  start, except a power cut inside the seal of a half-line (described above), which needs the
+  steps above.
 - A full disk makes airlock refuse calls (fail closed) until there is space, then it goes on by
   itself.
 - Each record costs a forced write: fine at the pace tool calls arrive.

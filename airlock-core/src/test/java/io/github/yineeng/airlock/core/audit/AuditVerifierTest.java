@@ -642,16 +642,20 @@ class AuditVerifierTest {
         }
 
         @Test
-        void aTornRecordFromAnAirlockThatHasNotStartedMustBeFollowedByItsStart() throws Exception {
+        void aTornRecordFromAnAirlockThatNeverStartedIsFineWhereverItIsAndNeedsNothingAfterIt() throws Exception {
+            // A power cut can keep the torn record a starting airlock wrote and lose its start record.
             List<Entry> aRunning = List.of(by(A, AuditLogChild.START));
 
             assertThat(tornByBThen(aRunning, List.of(by(B, AuditLogChild.START))).outcome()).isEqualTo(Outcome.INTACT);
-            assertThat(tornByBThen(aRunning, List.of(by(A, deny("000000000001", "t")))).problem())
-                    .endsWith(", record 3: the torn record before it came from airlock " + B + ", which had not"
-                            + " started, so the next record must be that airlock's start");
-            assertThat(tornByBThen(aRunning, List.of()).problem()).isEqualTo("the log ends in a torn record from"
-                    + " airlock " + B + ", which never started: a writer always follows such a torn record with its"
-                    + " start record");
+            assertThat(tornByBThen(aRunning, List.of(by(A, deny("000000000001", "t")))).outcome())
+                    .isEqualTo(Outcome.INTACT);
+            assertThat(tornByBThen(aRunning, List.of()).outcome()).isEqualTo(Outcome.INTACT);
+            // B may still start later; what it may never do is write anything else without starting.
+            assertThat(tornByBThen(aRunning, List.of(by(A, deny("000000000001", "t")), by(B, AuditLogChild.START),
+                    by(B, deny("000000000002", "t")))).outcome()).isEqualTo(Outcome.INTACT);
+            assertThat(tornByBThen(aRunning, List.of(by(B, deny("000000000001", "t")))).problem())
+                    .endsWith(": airlock " + B + " has no start record before it, so it could not have written this"
+                            + " decision record");
         }
 
         @Test
@@ -660,6 +664,100 @@ class AuditVerifierTest {
                     .isEqualTo(Outcome.INTACT);
             assertThat(tornByBThen(List.of(by(B, AuditLogChild.START), by(B, new Stop())), List.of()).problem())
                     .endsWith(": airlock " + B + " stopped in record 2, so it could not have written this torn record");
+        }
+    }
+
+    // ---- power cuts while a starting airlock seals a half-written line -----------------------------
+
+    @Nested
+    class PowerCuts {
+
+        /**
+         * A log whose last line was left half-written, and the bytes the next airlock appends when it
+         * opens it: a line break ending the half-line, the torn record sealing it, and its start
+         * record, all in one write.
+         */
+        private record Opening(byte[] before, byte[] batch, int tornEnd) {
+        }
+
+        private Opening opening(Path where) throws Exception {
+            Path log = where.resolve(AuditLog.FILE_NAME);
+            AuditLog first = AuditLog.open(where, A, AuditLogChild.START, notice -> { });
+            first.append(allow("000000000001", "t"));
+            Files.write(log, text("{\"approval\":null,\"call"), StandardOpenOption.APPEND);
+            byte[] before = Files.readAllBytes(log);
+            AuditLog.open(where, B, AuditLogChild.START, notice -> { });
+            byte[] after = Files.readAllBytes(log);
+            byte[] batch = Arrays.copyOfRange(after, before.length, after.length);
+            assertThat(batch[0]).isEqualTo((byte) '\n');
+            int tornEnd = 1;
+            while (batch[tornEnd] != '\n') {
+                tornEnd++;
+            }
+            assertThat(text(Arrays.copyOfRange(batch, 1, tornEnd))).contains("\"type\":\"torn\"");
+            return new Opening(before, batch, tornEnd);
+        }
+
+        /** The log as a power cut leaves it if only the first {@code kept} bytes of the batch reached the disk. */
+        private Path cutAt(Opening opening, int kept, Path where) throws IOException {
+            Files.createDirectories(where);
+            Path log = where.resolve(AuditLog.FILE_NAME);
+            byte[] bytes = Arrays.copyOf(opening.before(), opening.before().length + kept);
+            System.arraycopy(opening.batch(), 0, bytes, opening.before().length, kept);
+            Files.write(log, bytes);
+            return where;
+        }
+
+        @Test
+        void aCutRightAfterTheTornRecordIsNotTamperingAndStaysSoAfterARestart() throws Exception {
+            Opening opening = opening(folder.resolve("source"));
+            Path cut = cutAt(opening, opening.tornEnd() + 1, folder.resolve("cut"));
+            assertThat(AuditVerifier.verify(cut, null).outcome()).isEqualTo(Outcome.INTACT);
+
+            AuditLog.open(cut, "cccccccccccc", AuditLogChild.START, notice -> { });
+
+            AuditReport report = AuditVerifier.verify(cut, null);
+            assertThat(report.outcome()).as(report.problem()).isEqualTo(Outcome.INTACT);
+        }
+
+        @Test
+        void aCutPartWayThroughTheStartRecordIsNotTamperingAndStaysSoAfterARestart() throws Exception {
+            Opening opening = opening(folder.resolve("source"));
+            Path cut = cutAt(opening, opening.tornEnd() + 40, folder.resolve("cut"));
+            assertThat(AuditVerifier.verify(cut, null).outcome()).isEqualTo(Outcome.UNFINISHED);
+
+            AuditLog.open(cut, "cccccccccccc", AuditLogChild.START, notice -> { });
+
+            AuditReport report = AuditVerifier.verify(cut, null);
+            assertThat(report.outcome()).as(report.problem()).isEqualTo(Outcome.INTACT);
+            assertThat(report.sealed()).isEqualTo(2);
+        }
+
+        @Test
+        void aCutAtAnyByteIsNeverDamageExceptWhereTheSealItselfWasCut() throws Exception {
+            Opening opening = opening(folder.resolve("source"));
+            for (int kept = 0; kept <= opening.batch().length; kept++) {
+                Path cut = cutAt(opening, kept, folder.resolve("cut-" + kept));
+                AuditReport crashed = AuditVerifier.verify(cut, null);
+                // The documented case (ADR 0013): the half-line got its line break, but its torn record
+                // did not get all of its own. The half-line is then a complete line that is not a
+                // record, which nothing seals: airlock refuses to start, and verify reports damage.
+                boolean sealCut = kept >= 1 && kept <= opening.tornEnd();
+                if (sealCut) {
+                    assertThat(crashed.outcome()).as("kept %d", kept).isEqualTo(Outcome.DAMAGED);
+                    int keptNow = kept;
+                    assertThatThrownBy(() -> AuditLog.open(cut, "cccccccccccc", AuditLogChild.START, notice -> { }))
+                            .as("kept %d", keptNow).isInstanceOf(AuditWriteException.class);
+                    continue;
+                }
+                assertThat(crashed.outcome()).as("kept %d: %s", kept, crashed.problem())
+                        .isIn(Outcome.INTACT, Outcome.UNFINISHED);
+
+                AuditLog.open(cut, "cccccccccccc", AuditLogChild.START, notice -> { });
+
+                AuditReport restarted = AuditVerifier.verify(cut, null);
+                assertThat(restarted.outcome()).as("kept %d: %s", kept, restarted.problem()).isEqualTo(Outcome.INTACT);
+            }
         }
     }
 
