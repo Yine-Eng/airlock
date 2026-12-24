@@ -300,14 +300,25 @@ Run airlock as its own user, and let only you write `decisions/`. On Linux, with
 
 ```sh
 sudo useradd --system airlock
-sudo mkdir -p /srv/airlock/airlock.approvals/requests /srv/airlock/airlock.approvals/decisions
+sudo mkdir -p /srv/airlock/airlock.approvals/requests /srv/airlock/airlock.approvals/decisions \
+    /srv/airlock/airlock.audit
 sudo chown airlock /srv/airlock/airlock.approvals/requests    # airlock writes requests
 sudo chown "$USER" /srv/airlock/airlock.approvals/decisions   # only you write decisions
+sudo chown airlock /srv/airlock/airlock.audit                 # airlock writes the audit log
 ```
+
+`/srv/airlock` itself stays owned by root, so airlock cannot create anything else there: it writes
+only held calls and the audit log. Put `airlock.yaml`, `policy.yaml` and `airlock.lock` in
+`/srv/airlock`, owned by you or root, so airlock can read them but not change them.
 
 Your MCP client then starts airlock as that user, for example
 `sudo -u airlock java -jar airlock-proxy.jar serve --config /srv/airlock/airlock.yaml`, and you
-decide as yourself. The startup line should say `decisionsWritable=false`.
+decide as yourself. The startup line should say `decisionsWritable=false`. Check the audit log as
+yourself; reading is all `verify` needs:
+
+```sh
+java -jar airlock-proxy.jar verify --config /srv/airlock/airlock.yaml
+```
 
 ## Layout
 
