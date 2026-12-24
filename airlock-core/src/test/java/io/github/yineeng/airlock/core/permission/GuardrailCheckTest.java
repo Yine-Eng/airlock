@@ -264,6 +264,16 @@ class GuardrailCheckTest {
             assertThat(check(policy, ItemKind.FILE).refusals()).isEmpty();
         }
 
+        /** A user and group with no names show as numbers; equal numbers prove nothing. */
+        @Test
+        void anOwnerAndGroupWithTheSameNumberAreNotAPrivateGroup() throws IOException {
+            Path policy = file("srv/policy.yaml");
+            disk.set(policy, new Access.Posix(2000, "2000", "2000", 0664));
+
+            assertThat(check(policy, ItemKind.FILE).refusals()).singleElement().asString()
+                    .contains("members of the group 2000", "numbers, not names", "chmod g-w");
+        }
+
         @Test
         void anyOtherGroupMayNotWrite() throws IOException {
             Path policy = file("srv/policy.yaml");
@@ -365,6 +375,27 @@ class GuardrailCheckTest {
             assertThat(finding.exists()).isFalse();
             assertThat(finding.resolved()).isEqualTo(shared);
             assertThat(finding.refusals()).singleElement().asString().startsWith(shared + " can be changed by any user");
+        }
+
+        /** chmod o-w /tmp, run as root, would break the machine: the fix is to create the folder first. */
+        @Test
+        void theFixForASharedStickyFolderIsNeverToChmodIt() throws IOException {
+            Path shared = folder("shared");
+            disk.set(shared, root(01777));
+
+            assertThat(check(shared.resolve("airlock.audit/more"), ItemKind.FOLDER).refusals()).singleElement().asString()
+                    .doesNotContain("chmod")
+                    .contains("use a folder only you can write", "create " + shared.resolve("airlock.audit") + " first");
+        }
+
+        /** The decisions or audit folder itself is airlock's, not the system's: chmod is the fix there. */
+        @Test
+        void theFixForASharedStickyFolderThatIsTheItemIsChmod() throws IOException {
+            Path audit = folder("airlock.audit");
+            disk.set(audit, airlock(01777));
+
+            assertThat(check(audit, ItemKind.FOLDER).refusals()).singleElement().asString()
+                    .contains("chmod o-w '" + audit + "'");
         }
 
         @Test
@@ -685,6 +716,30 @@ class GuardrailCheckTest {
             disk.set(decisions, acl(OWNER, allow(USERS, AclEntryPermission.WRITE_DATA)));
 
             assertThat(windowsCheck(decisions, ItemKind.FOLDER).refused()).isTrue();
+        }
+
+        /** icacls /reset on a drive's root has nothing to inherit, and would leave it empty. */
+        @Test
+        void theFixForADriveRootIsNeverReset() throws IOException {
+            Path policy = file("srv/policy.yaml");
+            disk.set(dir.getRoot(), new Access.Acl(SYSTEM, List.of()));
+
+            assertThat(windowsCheck(policy, ItemKind.FILE).refusals()).singleElement().asString()
+                    .startsWith(dir.getRoot() + " has no access list entries")
+                    .doesNotContain("/reset \"" + dir.getRoot())
+                    .contains("do not run icacls /reset on a drive's root");
+        }
+
+        /** A config at C:\\airlock.yaml would have its audit folder created in the drive's root. */
+        @Test
+        void theFixForAFolderToCreateInADriveRootIsToCreateItFirst() throws IOException {
+            Path root = dir.getRoot();
+            disk.set(root, acl(SYSTEM, allow(USERS, AclEntryPermission.APPEND_DATA)));
+            Path missing = root.resolve("airlock-test-" + System.nanoTime() + ".audit");
+
+            assertThat(windowsCheck(missing, ItemKind.FOLDER).refusals()).singleElement().asString()
+                    .contains("create " + missing + " first")
+                    .doesNotContain("remove that entry");
         }
 
         /** Item 6e: a drive's root cannot be deleted or renamed; deleting inside it still counts. */

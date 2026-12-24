@@ -62,7 +62,8 @@ class PathWalkTest {
 
         assertThat(walk.exists()).isFalse();
         assertThat(walk.item()).isEqualTo(srv);
-        assertThat(walk.targets(ItemKind.FOLDER)).last().isEqualTo(new PathWalk.Target(srv, Role.NEW_FILES));
+        assertThat(walk.targets(ItemKind.FOLDER)).last().isEqualTo(new PathWalk.Target(srv, Role.CREATE_IN));
+        assertThat(walk.missing()).isEqualTo(srv.resolve("airlock.audit"));
         assertThat(walk.lookups()).contains(new PathWalk.Lookup(srv, srv.resolve("airlock.audit")));
     }
 

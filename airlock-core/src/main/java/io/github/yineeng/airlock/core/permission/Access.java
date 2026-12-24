@@ -39,7 +39,15 @@ sealed interface Access {
          * each user). That is a check of the name only, not of who is in the group.
          */
         boolean privateGroup() {
-            return group.equals(user);
+            return group.equals(user) && !nameless();
+        }
+
+        /**
+         * An owner with no name shows as its number, and so does a group. Equal numbers prove
+         * nothing: user 2000 and group 2000 can be unrelated.
+         */
+        boolean nameless() {
+            return !user.isEmpty() && user.chars().allMatch(c -> c >= '0' && c <= '9');
         }
 
         boolean othersCanWrite() {

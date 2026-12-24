@@ -31,12 +31,14 @@ final class PathWalk {
     }
 
     private final Path item;
+    private final Path missing;
     private final boolean exists;
     private final List<Lookup> lookups;
 
-    private PathWalk(Path item, boolean exists, List<Lookup> lookups) {
+    private PathWalk(Path item, Path missing, List<Lookup> lookups) {
         this.item = item;
-        this.exists = exists;
+        this.missing = missing;
+        this.exists = missing == null;
         this.lookups = List.copyOf(lookups);
     }
 
@@ -68,7 +70,7 @@ final class PathWalk {
             Path next = current.resolve(name);
             lookups.add(new Lookup(current, next));
             if (!Files.exists(next, LinkOption.NOFOLLOW_LINKS)) {
-                return new PathWalk(realFolder(current, lookups), false, lookups);
+                return new PathWalk(realFolder(current, lookups), next, lookups);
             }
             if (Files.isSymbolicLink(next)) {
                 if (++links > MAX_LINKS) {
@@ -86,7 +88,7 @@ final class PathWalk {
             }
             current = next;
         }
-        return new PathWalk(realFolder(current, lookups), true, lookups);
+        return new PathWalk(realFolder(current, lookups), null, lookups);
     }
 
     /**
@@ -113,6 +115,11 @@ final class PathWalk {
         return exists;
     }
 
+    /** The first name on the path that does not exist, or null when the item exists. */
+    Path missing() {
+        return missing;
+    }
+
     List<Lookup> lookups() {
         return lookups;
     }
@@ -135,7 +142,7 @@ final class PathWalk {
         } else {
             // the missing file or folder would be created here, so a new file here matters
             roles.remove(item);
-            roles.put(item, Role.NEW_FILES);
+            roles.put(item, Role.CREATE_IN);
         }
         List<Target> targets = new ArrayList<>();
         roles.forEach((path, role) -> targets.add(new Target(path, role)));

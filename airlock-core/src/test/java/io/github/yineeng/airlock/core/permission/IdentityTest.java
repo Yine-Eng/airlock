@@ -13,9 +13,13 @@ import java.nio.file.attribute.AclEntry;
 import java.nio.file.attribute.AclEntryFlag;
 import java.nio.file.attribute.AclEntryPermission;
 import java.nio.file.attribute.AclEntryType;
+import java.nio.file.attribute.GroupPrincipal;
 import java.nio.file.attribute.UserPrincipal;
+import java.nio.file.attribute.UserPrincipalLookupService;
+import java.nio.file.attribute.UserPrincipalNotFoundException;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -31,6 +35,56 @@ class IdentityTest {
 
     private static Who who(UserPrincipal principal) {
         return new Who(principal.getName(), principal);
+    }
+
+    /** A lookup service that knows a computer called SAMPSON and its user sampson. */
+    private static final class Names extends UserPrincipalLookupService {
+        static final UserPrincipal COMPUTER = new Account("Sampson\\");
+        static final UserPrincipal USER = new Account("SAMPSON\\sampson");
+
+        @Override
+        public UserPrincipal lookupPrincipalByName(String name) throws IOException {
+            return switch (name) {
+                case "sampson" -> COMPUTER; // what Windows answers when the names collide
+                case "SAMPSON\\sampson" -> USER;
+                default -> throw new UserPrincipalNotFoundException(name);
+            };
+        }
+
+        @Override
+        public GroupPrincipal lookupPrincipalByGroupName(String group) throws IOException {
+            throw new UserPrincipalNotFoundException(group);
+        }
+    }
+
+    /** Checked on a real machine: "sampson" on a computer called SAMPSON finds the computer. */
+    @Test
+    void onWindowsAirlockIsLookedUpAsDomainAndUserFirst() {
+        assertThat(Identity.windowsUser(new Names(), Optional.of("SAMPSON\\sampson"), "sampson")).isEqualTo(who(Names.USER));
+    }
+
+    @Test
+    void onWindowsTheBareNameIsUsedWhenTheProcessUserIsUnknownOrDoesNotResolve() {
+        assertThat(Identity.windowsUser(new Names(), Optional.empty(), "SAMPSON\\sampson")).isEqualTo(who(Names.USER));
+        assertThat(Identity.windowsUser(new Names(), Optional.of("OTHER\\gone"), "SAMPSON\\sampson")).isEqualTo(who(Names.USER));
+    }
+
+    @Test
+    void onWindowsAnAccountThatCannotBeFoundMatchesNobody() {
+        Who me = Identity.windowsUser(new Names(), Optional.of("OTHER\\gone"), "gone");
+
+        assertThat(me.name()).isEqualTo("gone");
+        assertThat(me).isNotEqualTo(who(Names.USER)).isNotEqualTo(Identity.windowsUser(new Names(), Optional.empty(), "gone"));
+    }
+
+    /** On this machine and on CI, the process's own account. */
+    @Test
+    void onWindowsAirlockIsTheProcessesOwnAccount() throws IOException {
+        assumeFalse(FileSystems.getDefault().supportedFileAttributeViews().contains("unix"), "Windows");
+        var lookup = FileSystems.getDefault().getUserPrincipalLookupService();
+
+        assertThat(Identity.ofThisProcess().me())
+                .isEqualTo(who(lookup.lookupPrincipalByName(ProcessHandle.current().info().user().orElseThrow())));
     }
 
     /** Item 6f: the trusted accounts come from System32's access list, whatever they are called. */

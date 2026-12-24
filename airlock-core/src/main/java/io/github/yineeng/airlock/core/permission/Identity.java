@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -50,15 +51,25 @@ record Identity(Who me, List<Who> trusted) {
             return new Identity(new Who(name, uid), List.of(new Who("root", 0)));
         }
         UserPrincipalLookupService lookup = FileSystems.getDefault().getUserPrincipalLookupService();
-        Who me;
-        try {
-            UserPrincipal principal = lookup.lookupPrincipalByName(name);
-            me = new Who(principal.getName(), principal);
-        } catch (IOException e) {
-            // Then nothing counts as airlock's own: its entries are refused like anyone else's.
-            me = Who.unknown(name);
+        return new Identity(windowsUser(lookup, ProcessHandle.current().info().user(), name), trustedOnWindows(lookup));
+    }
+
+    /**
+     * airlock's own Windows account. A bare name can find the wrong account: "sampson" on a
+     * computer called SAMPSON finds the computer. So the process's own account name, with its domain, comes first,
+     * and the bare name only when that is unknown or does not resolve. When neither resolves,
+     * nothing counts as airlock's own, and its entries are refused like anyone else's.
+     */
+    static Who windowsUser(UserPrincipalLookupService lookup, Optional<String> processUser, String userName) {
+        for (String name : processUser.isPresent() ? List.of(processUser.get(), userName) : List.of(userName)) {
+            try {
+                UserPrincipal principal = lookup.lookupPrincipalByName(name);
+                return new Who(principal.getName(), principal);
+            } catch (IOException e) {
+                // try the next name
+            }
         }
-        return new Identity(me, trustedOnWindows(lookup));
+        return Who.unknown(userName);
     }
 
     boolean isTrusted(Who who) {

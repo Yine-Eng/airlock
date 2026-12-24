@@ -19,6 +19,12 @@ enum Role {
      */
     NEW_FILES,
 
+    /**
+     * The folder where a missing item would be created: the same as {@link #NEW_FILES}, but the
+     * fix is to create the item first, not to change a folder that may be the system's own.
+     */
+    CREATE_IN,
+
     /** A guardrail file: nobody else may change or replace it. */
     FILE;
 

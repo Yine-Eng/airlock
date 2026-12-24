@@ -75,7 +75,7 @@ public final class GuardrailCheck {
             try {
                 Access access = disk.access(target.path());
                 read.put(target.path(), access);
-                refusals.addAll(problems(target, access));
+                refusals.addAll(problems(target, access, walk.missing()));
             } catch (IOException e) {
                 refusals.add("could not read the permissions of " + target.path() + ": " + reason(e));
             }
@@ -98,14 +98,23 @@ public final class GuardrailCheck {
                 writableByAirlock(targets, read), owner, otherOwners);
     }
 
-    private List<String> problems(PathWalk.Target target, Access access) {
+    private List<String> problems(PathWalk.Target target, Access access, Path missing) {
         return switch (access) {
-            case Access.Posix posix -> posixProblems(target, posix);
-            case Access.Acl acl -> aclProblems(target, acl);
+            case Access.Posix posix -> posixProblems(target, posix, missing);
+            case Access.Acl acl -> aclProblems(target, acl, missing);
         };
     }
 
-    private static List<String> posixProblems(PathWalk.Target target, Access.Posix posix) {
+    /**
+     * The fix for a folder that must not be changed: a shared sticky folder such as /tmp, or a
+     * drive's root, belongs to the system, and chmod or icacls on it could break the machine.
+     */
+    private static String createFirst(Path missing) {
+        return ". Fix: use a folder only you can write, or create " + missing
+                + " first, owned by you or airlock's user, with permissions nobody else can change (see the README)";
+    }
+
+    private static List<String> posixProblems(PathWalk.Target target, Access.Posix posix, Path missing) {
         if (!posix.shared() || (posix.sticky() && target.role().stickyIsEnough())) {
             return List.of();
         }
@@ -114,22 +123,32 @@ public final class GuardrailCheck {
         message.append(posix.othersCanWrite() ? "any user" : "members of the group " + posix.group());
         message.append(String.format(Locale.ROOT, " (mode %04o)", posix.mode()));
         if (posix.groupCanWrite() && !posix.othersCanWrite()) {
-            message.append("; only a group with its owner's name (").append(posix.user()).append(") counts as the owner's own");
+            if (posix.nameless()) {
+                message.append("; its owner and group have numbers, not names, so the group cannot be shown to be the owner's own");
+            } else {
+                message.append("; only a group with its owner's name (").append(posix.user()).append(") counts as the owner's own");
+            }
         }
         if (posix.sticky()) {
             message.append("; the sticky bit does not help here, because anyone could add a file");
+        }
+        if (target.role() == Role.CREATE_IN && posix.sticky()) {
+            return List.of(message.append(createFirst(missing)).toString());
         }
         String who = (posix.groupCanWrite() ? "g" : "") + (posix.othersCanWrite() ? "o" : "");
         message.append(". Fix: chmod ").append(who).append("-w '").append(path).append("'");
         return List.of(message.toString());
     }
 
-    private List<String> aclProblems(PathWalk.Target target, Access.Acl acl) {
+    private List<String> aclProblems(PathWalk.Target target, Access.Acl acl, Path missing) {
         Path path = target.path();
+        boolean driveRoot = path.getParent() == null;
         if (acl.entries().isEmpty()) {
-            // Java returns an empty list for a missing access list too, which lets everyone in
+            // Java returns an empty list for a missing access list too, which lets everyone in.
+            // A drive's root has nothing to inherit from, so /reset there would leave it empty.
             return List.of(path + " has no access list entries, which on Windows can let anyone change it."
-                    + " Fix: icacls \"" + path + "\" /reset");
+                    + (driveRoot ? " Fix: restore the drive's default permissions; do not run icacls /reset on a drive's root"
+                            : " Fix: icacls \"" + path + "\" /reset"));
         }
         Set<AclEntryPermission> counted = rights(target);
         List<String> problems = new ArrayList<>();
@@ -147,8 +166,9 @@ public final class GuardrailCheck {
             Set<AclEntryPermission> hit = EnumSet.copyOf(entry.permissions());
             hit.retainAll(counted);
             if (!hit.isEmpty()) {
-                problems.add(path + " lets " + who + " " + words(hit) + ". Fix: remove that entry, or if it is"
-                        + " inherited, the one on the folder it comes from (see the README)");
+                problems.add(path + " lets " + who + " " + words(hit) + (target.role() == Role.CREATE_IN && driveRoot
+                        ? createFirst(missing)
+                        : ". Fix: remove that entry, or if it is inherited, the one on the folder it comes from (see the README)"));
             }
         }
         return problems;
@@ -169,7 +189,7 @@ public final class GuardrailCheck {
             case FILE -> EnumSet.of(AclEntryPermission.WRITE_DATA, AclEntryPermission.APPEND_DATA,
                     AclEntryPermission.DELETE, AclEntryPermission.WRITE_ACL, AclEntryPermission.WRITE_OWNER);
             // adding a file (WRITE_DATA) or a folder (APPEND_DATA) counts directly above the item
-            case NEW_FILES, PARENT -> EnumSet.of(AclEntryPermission.WRITE_DATA, AclEntryPermission.APPEND_DATA,
+            case NEW_FILES, CREATE_IN, PARENT -> EnumSet.of(AclEntryPermission.WRITE_DATA, AclEntryPermission.APPEND_DATA,
                     AclEntryPermission.DELETE_CHILD, AclEntryPermission.DELETE, AclEntryPermission.WRITE_ACL,
                     AclEntryPermission.WRITE_OWNER);
             // higher up, only what replaces something already there
