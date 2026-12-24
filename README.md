@@ -11,9 +11,9 @@ hash-chained audit record.
 **Status: work in progress, v0.1 in development.** The pass-through proxy (M0), the policy engine
 (M1), human approval (M2) and the audit log (M3) are in place. Every tool call is checked against a
 policy and is forwarded, refused, or held until a person approves it; upstream tool definitions are
-pinned in a lockfile; and every decision is written to a hash-chained audit log before anything is
-forwarded. What airlock protects against, and what it does not yet, is in
-[docs/security.md](docs/security.md).
+pinned in a lockfile; every decision is written to a hash-chained audit log before anything is
+forwarded; and airlock refuses to start if anyone else could change its files. What airlock
+protects against, and what it does not yet, is in [docs/security.md](docs/security.md).
 
 ## Build
 
@@ -263,6 +263,52 @@ airlock runs as
 
 The startup line also records it (`decisionsWritable=true`). Running airlock as yourself, as in
 the commands above, is fine for trying it out, not for protecting anything.
+
+### When airlock refuses its files
+
+Before it starts, airlock checks who could change its files: the config, the policy, the
+lockfile, the approvals and audit folders, and every folder above them. If anyone besides a
+file's owner, the user airlock runs as, or the machine's administrators could change one, airlock
+says why and exits with code 2. It has not created anything or started any upstream at that point:
+
+```
+airlock: unsafe permissions: /srv/airlock/policy.yaml can be changed by any user (mode 0666). Fix: chmod o-w '/srv/airlock/policy.yaml'
+```
+
+Each message ends with a fix: run it as the file's owner. A few cases need more than that:
+
+- **A folder anyone can write, such as `/tmp`.** Keep airlock's files out of it: anyone could
+  create `airlock.approvals` there before airlock does. airlock never tells you to change such a
+  folder, and you should not: `chmod` on `/tmp` breaks other programs. Use a folder only you can
+  write.
+- **Windows, a folder made directly under `C:\`.** It inherits an entry that lets every signed-in
+  user change it. Make the folder private when you create it (in `cmd`):
+
+  ```bat
+  mkdir C:\airlock
+  icacls C:\airlock /inheritance:r /grant:r "%USERNAME%:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+  ```
+
+  This stops the folder inheriting from `C:\`, and gives full control to you, SYSTEM (`S-1-5-18`)
+  and Administrators (`S-1-5-32-544`) only. Files you put in it afterwards inherit the same
+  entries. Removing just the one entry for signed-in users with `/remove` is not enough: you lose
+  your own write access with it. Never run `icacls /reset` on a drive's root.
+- **Windows, any other entry.** The message names the folder and the entry. If the entry is
+  inherited, remove it on the folder it comes from, or move airlock's files somewhere private.
+- **Docker Desktop bind mounts.** A folder mounted from Windows or macOS
+  (`-v C:\work:/app/examples`) shows inside the container with mode 0777, so airlock refuses
+  everything in it. Copy the files into the image, or use a named volume.
+
+When the checks pass, airlock names who owns each file on stderr, and anyone else who owns a
+folder on the way:
+
+```
+airlock: guardrail owners: config alice, policy alice, lockfile alice, requests airlock, decisions alice, audit airlock
+```
+
+Files airlock's own user can change are allowed, with a warning, because that user may be you.
+On Linux and macOS, airlock creates its folders as 0755 and its files as 0644 whatever your
+umask, so nothing it writes can be changed by others. Why and how: [ADR 0014](docs/adr/0014-refuse-guardrail-files-others-can-change.md).
 
 ### Docker
 
