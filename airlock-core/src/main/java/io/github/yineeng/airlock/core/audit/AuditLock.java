@@ -80,6 +80,21 @@ final class AuditLock {
      * @throws IOException if the lock file cannot be opened or locked
      */
     static Held acquire(Path lockFile, Duration timeout) throws IOException {
+        return acquire(lockFile, timeout, false);
+    }
+
+    /**
+     * Takes the lock shared, as a reader: writers wait while it is held, but other readers do not.
+     * Needs only read access to the lock file, which must exist.
+     *
+     * @return the held lock, or null if it stayed busy for the whole time
+     * @throws java.nio.file.NoSuchFileException if there is no lock file, so no writer has ever run here
+     */
+    static Held acquireShared(Path lockFile, Duration timeout) throws IOException {
+        return acquire(lockFile, timeout, true);
+    }
+
+    private static Held acquire(Path lockFile, Duration timeout, boolean shared) throws IOException {
         long deadline = System.nanoTime() + timeout.toNanos();
         Turn turn = IN_THIS_JVM.computeIfAbsent(lockFile.toAbsolutePath().normalize(), path -> new Turn());
         ReentrantLock jvm = turn.queue;
@@ -95,14 +110,16 @@ final class AuditLock {
         boolean held = false;
         try {
             long gapLeft = turn.releasedAt + TimeUnit.MILLISECONDS.toNanos(GAP_MILLIS) - System.nanoTime();
-            if (gapLeft > 0) {
+            if (!shared && gapLeft > 0) {
                 TimeUnit.NANOSECONDS.sleep(gapLeft);
             }
-            channel = FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+            channel = shared
+                    ? FileChannel.open(lockFile, StandardOpenOption.READ)
+                    : FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
             while (true) {
                 FileLock lock;
                 try {
-                    lock = channel.tryLock();
+                    lock = channel.tryLock(0, Long.MAX_VALUE, shared);
                 } catch (OverlappingFileLockException e) {
                     // This JVM holds it through another path to the same file: wait as for another process.
                     lock = null;
