@@ -781,25 +781,6 @@ class AuditLogTest {
 
     // ---- a full disk -------------------------------------------------------------------------------
 
-    /** A disk with a number of free bytes: a write that needs more writes what fits, then fails. */
-    private static final class SmallDisk implements AuditLog.Disk {
-        volatile long free = Long.MAX_VALUE;
-
-        @Override
-        public void write(java.nio.channels.FileChannel channel, ByteBuffer bytes, long position) throws IOException {
-            if (bytes.remaining() <= free) {
-                free -= bytes.remaining();
-                AuditLog.DIRECT.write(channel, bytes, position);
-                return;
-            }
-            ByteBuffer part = bytes.duplicate();
-            part.limit(bytes.position() + (int) free);
-            free = 0;
-            AuditLog.DIRECT.write(channel, part, position);
-            throw new IOException("No space left on device");
-        }
-    }
-
     @Test
     void airlockRecoversFromAFullDiskOnceSpaceIsFreedEvenAfterRestartingWhileFull() throws Exception {
         SmallDisk disk = new SmallDisk();

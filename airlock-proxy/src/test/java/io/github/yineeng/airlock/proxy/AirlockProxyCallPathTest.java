@@ -7,6 +7,7 @@ import io.github.yineeng.airlock.core.approval.ApprovalDecision;
 import io.github.yineeng.airlock.core.approval.ApprovalDesk;
 import io.github.yineeng.airlock.core.approval.ApprovalSettings;
 import io.github.yineeng.airlock.core.approval.HeldCall;
+import io.github.yineeng.airlock.core.audit.AuditEvent.ResultOutcome;
 import io.github.yineeng.airlock.core.lock.ToolLockfile;
 import io.github.yineeng.airlock.core.policy.CallFingerprint;
 import io.github.yineeng.airlock.core.policy.Decision;
@@ -15,6 +16,7 @@ import io.github.yineeng.airlock.core.policy.Policy;
 import io.github.yineeng.airlock.core.policy.PolicyEngine;
 import io.github.yineeng.airlock.core.policy.PolicyLoader;
 import io.github.yineeng.airlock.core.policy.ToolCall;
+import io.modelcontextprotocol.spec.McpError;
 import io.modelcontextprotocol.spec.McpSchema;
 import io.modelcontextprotocol.spec.McpSchema.CallToolRequest;
 import io.modelcontextprotocol.spec.McpSchema.CallToolResult;
@@ -79,7 +81,7 @@ class AirlockProxyCallPathTest {
     private final List<Map<String, Object>> forwarded = new ArrayList<>();
     private Evaluation lastEvaluation;
     private CallFingerprint lastFingerprint;
-    private Runnable duringDecision = () -> { };
+    private DuringDecision duringDecision = () -> { };
     private CallToolResult upstreamReply = CallToolResult.builder().addTextContent("ok").isError(false).build();
 
     private ApprovalDesk approvals;
@@ -94,26 +96,7 @@ class AirlockProxyCallPathTest {
         registry.register("brokerage", "transfer");
         registry.register("brokerage", "get_balance");
 
-        AuditSink audit = new AuditSink() {
-            @Override
-            public void startup(Guardrails guardrails, ApprovalDesk desk) {
-            }
-
-            @Override
-            public void decision(String ref, ToolRegistry.RoutedTool tool, Evaluation evaluation,
-                    CallFingerprint fingerprint, ApprovalDesk.Outcome approval) {
-                events.add("decision " + ref + " " + tool.exposedName() + " " + evaluation.decision()
-                        + (approval == null ? "" : " " + approval.getClass().getSimpleName()));
-                lastEvaluation = evaluation;
-                lastFingerprint = fingerprint;
-                duringDecision.run();
-            }
-
-            @Override
-            public void result(String ref, ToolRegistry.RoutedTool tool, boolean error, long latencyMillis) {
-                events.add("result " + ref + " " + tool.exposedName() + " error=" + error);
-            }
-        };
+        AuditSink audit = recordingAudit();
         AirlockProxy.Forwarder upstream = (serverId, toolName, arguments) -> {
             events.add("forward " + serverId + " " + toolName);
             forwarded.add(arguments);
@@ -132,7 +115,7 @@ class AirlockProxyCallPathTest {
         assertThat(events).containsExactly(
                 "decision 000000000001 brokerage__transfer ALLOW",
                 "forward brokerage transfer",
-                "result 000000000001 brokerage__transfer error=false");
+                "result 000000000001 brokerage__transfer OK (decision 1)");
         assertThat(forwarded).containsExactly(Map.of("from_account", "ACC-1001", "amount", 500));
         assertThat(lastEvaluation.matchedRules()).containsExactly("small-transfers");
         assertThat(lastFingerprint).isEqualTo(CallFingerprint.of(
@@ -188,10 +171,11 @@ class AirlockProxyCallPathTest {
         CallToolResult result = proxy.handle(transfer(5000));
 
         assertThat(result).isSameAs(upstreamReply);
+        // One ref is in two decision records, held then approved; the result names the second.
         assertThat(events).containsExactly(
                 "decision 000000000001 brokerage__transfer REQUIRE_APPROVAL Approved",
                 "forward brokerage transfer",
-                "result 000000000001 brokerage__transfer error=false");
+                "result 000000000001 brokerage__transfer OK (decision 2)");
         assertThat(forwarded).containsExactly(Map.of("from_account", "ACC-1001", "amount", 5000));
 
         // Used once: the same call again is held anew, under a new ref.
@@ -264,14 +248,23 @@ class AirlockProxyCallPathTest {
     }
 
     @Test
-    void anApprovedCallIsNotForwardedIfItsDecisionCannotBeRecorded() throws IOException {
+    void anApprovedCallIsNotForwardedIfItsDecisionCannotBeRecordedAndItsApprovalIsSpent() throws IOException {
         proxy.handle(transfer(5000));
         decide("000000000001", ApprovalDecision.Verdict.APPROVE);
         duringDecision = () -> {
-            throw new IllegalStateException("audit log unavailable");
+            throw new AuditSink.NotRecorded("the disk is full");
         };
 
-        assertThatThrownBy(() -> proxy.handle(transfer(5000))).hasMessage("audit log unavailable");
+        CallToolResult refused = proxy.handle(transfer(5000));
+
+        assertThat(refused.isError()).isTrue();
+        assertThat(text(refused)).isEqualTo(AirlockProxy.UNRECORDED_MESSAGE.formatted("000000000001"));
+        assertThat(text(refused)).doesNotContain("disk");
+        assertThat(forwarded).isEmpty();
+        // The approval was used up before the record failed. It is not given back: a call made
+        // without a record must not be possible, so the person approves again.
+        duringDecision = () -> { };
+        assertThat(text(proxy.handle(transfer(5000)))).isEqualTo(AirlockProxy.HELD_MESSAGE.formatted("000000000003"));
         assertThat(forwarded).isEmpty();
     }
 
@@ -339,10 +332,14 @@ class AirlockProxyCallPathTest {
     @Test
     void callIsNotForwardedIfItsDecisionCannotBeRecorded() {
         duringDecision = () -> {
-            throw new IllegalStateException("audit log unavailable");
+            throw new AuditSink.NotRecorded("the audit log stayed busy");
         };
 
-        assertThatThrownBy(() -> proxy.handle(transfer(500))).hasMessage("audit log unavailable");
+        CallToolResult result = proxy.handle(transfer(500));
+
+        assertThat(result.isError()).isTrue();
+        assertThat(text(result)).isEqualTo(AirlockProxy.UNRECORDED_MESSAGE.formatted("000000000001"));
+        assertThat(events).containsExactly("decision 000000000001 brokerage__transfer ALLOW");
         assertThat(forwarded).isEmpty();
     }
 
@@ -353,11 +350,12 @@ class AirlockProxyCallPathTest {
         CallToolResult result = proxy.handle(transfer(500));
 
         assertThat(result).isSameAs(upstreamReply);
-        assertThat(events).last().isEqualTo("result 000000000001 brokerage__transfer error=true");
+        assertThat(events).last().isEqualTo("result 000000000001 brokerage__transfer ERROR (decision 1)");
     }
 
     @Test
-    void upstreamFailureIsStillRecordedAsAnErrorResult() {
+    void anUpstreamThatGivesNoAnswerIsRecordedAsUnknown() {
+        // A timeout or a lost connection: the call may or may not have run.
         AirlockProxy failing = new AirlockProxy(registryWithTransfer(), (s, t, a) -> {
             throw new IllegalStateException("upstream timed out");
         }, engineAllowingTransfers(), recordingAudit(), () -> "000000000009", LOCKFILE, "airlock.lock", approvals);
@@ -365,7 +363,21 @@ class AirlockProxyCallPathTest {
         assertThatThrownBy(() -> failing.handle(transfer(500))).hasMessage("upstream timed out");
         assertThat(events).containsExactly(
                 "decision 000000000009 brokerage__transfer ALLOW",
-                "result 000000000009 brokerage__transfer error=true");
+                "result 000000000009 brokerage__transfer UNKNOWN (decision 1)");
+    }
+
+    @Test
+    void anUpstreamThatAnswersWithAJsonRpcErrorIsRecordedAsAnError() {
+        // The upstream answered, so it is known how the call ended.
+        McpError answered = new McpError(new McpSchema.JSONRPCResponse.JSONRPCError(-32602, "unknown account", null));
+        AirlockProxy failing = new AirlockProxy(registryWithTransfer(), (s, t, a) -> {
+            throw answered;
+        }, engineAllowingTransfers(), recordingAudit(), () -> "000000000009", LOCKFILE, "airlock.lock", approvals);
+
+        assertThatThrownBy(() -> failing.handle(transfer(500))).isSameAs(answered);
+        assertThat(events).containsExactly(
+                "decision 000000000009 brokerage__transfer ALLOW",
+                "result 000000000009 brokerage__transfer ERROR (decision 1)");
     }
 
     @Test
@@ -387,7 +399,7 @@ class AirlockProxyCallPathTest {
         assertThat(events).containsExactly(
                 "decision 000000000001 brokerage__transfer ALLOW",
                 "forward brokerage transfer",
-                "result 000000000001 brokerage__transfer error=false",
+                "result 000000000001 brokerage__transfer OK (decision 1)",
                 "decision 000000000002 brokerage__transfer DENY");
     }
 
@@ -487,23 +499,48 @@ class AirlockProxyCallPathTest {
         }
     }
 
+    /**
+     * Records each decision and result in {@link #events}. Decisions are numbered from 1 as the
+     * audit log numbers records; a result names its decision's number.
+     */
     private AuditSink recordingAudit() {
         return new AuditSink() {
+            private final Map<Long, String> decided = new HashMap<>();
+            private long next = 1;
+
             @Override
-            public void startup(Guardrails guardrails, ApprovalDesk desk) {
+            public void start() {
             }
 
             @Override
-            public void decision(String ref, ToolRegistry.RoutedTool tool, Evaluation evaluation,
-                    CallFingerprint fingerprint, ApprovalDesk.Outcome approval) {
-                events.add("decision " + ref + " " + tool.exposedName() + " " + evaluation.decision());
+            public long decision(String ref, ToolRegistry.RoutedTool tool, Evaluation evaluation,
+                    CallFingerprint fingerprint, ApprovalDesk.Outcome approval) throws NotRecorded {
+                events.add("decision " + ref + " " + tool.exposedName() + " " + evaluation.decision()
+                        + (approval == null ? "" : " " + approval.getClass().getSimpleName()));
+                lastEvaluation = evaluation;
+                lastFingerprint = fingerprint;
+                duringDecision.run();
+                long record = next++;
+                decided.put(record, ref + " " + tool.exposedName());
+                return record;
             }
 
             @Override
-            public void result(String ref, ToolRegistry.RoutedTool tool, boolean error, long latencyMillis) {
-                events.add("result " + ref + " " + tool.exposedName() + " error=" + error);
+            public void result(long decisionRecord, ResultOutcome outcome, long latencyMillis) {
+                events.add("result " + decided.get(decisionRecord) + " " + outcome
+                        + " (decision " + decisionRecord + ")");
+            }
+
+            @Override
+            public void stop() {
             }
         };
+    }
+
+    /** What happens while a decision is recorded; it may fail to record it. */
+    @FunctionalInterface
+    private interface DuringDecision {
+        void run() throws AuditSink.NotRecorded;
     }
 
     private HeldCall heldCall(String ref) throws IOException {
