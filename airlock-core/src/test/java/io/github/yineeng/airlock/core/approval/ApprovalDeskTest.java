@@ -426,8 +426,8 @@ class ApprovalDeskTest {
 
         assertThat(one.instance()).matches("[0-9a-f]{12}").isNotEqualTo(two.instance());
         assertThat(folder.resolve("a/requests")).isDirectory();
-        assertThat(one.decisionsFolder()).isEqualTo(folder.resolve("a/decisions")).isDirectory();
-        assertThat(one.decisionsWritable()).isTrue();
+        assertThat(one.decisionsFolder()).isEqualTo(folder.resolve("a/decisions")).isDirectory()
+                .isEqualTo(ApprovalDesk.decisionsIn(folder.resolve("a")));
     }
 
     // ---- helpers -------------------------------------------------------------------------------

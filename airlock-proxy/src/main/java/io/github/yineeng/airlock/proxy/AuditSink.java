@@ -70,12 +70,12 @@ public interface AuditSink {
      * decisionsWritable=false instance=9a8b7c6d5e4f requestTtl=1h approvalTtl=15m}. The instance is
      * the id {@code airlock pending} shows for the calls this process holds.
      */
-    static String startupLine(Guardrails guardrails, ApprovalDesk approvals) {
+    static String startupLine(Guardrails guardrails, ApprovalDesk approvals, boolean decisionsWritable) {
         return ("airlock: startup policy=%s policySha256=%s lockfile=%s lockfileSha256=%s decisions=%s"
                 + " decisionsWritable=%s instance=%s requestTtl=%s approvalTtl=%s")
                 .formatted(guardrails.policyFile(), guardrails.policySha256(),
                         guardrails.lockfileFile(), guardrails.lockfileSha256(),
-                        approvals.decisionsFolder(), approvals.decisionsWritable(), approvals.instance(),
+                        approvals.decisionsFolder(), decisionsWritable, approvals.instance(),
                         ApprovalSettings.text(approvals.settings().requestTtl()),
                         ApprovalSettings.text(approvals.settings().approvalTtl()));
     }

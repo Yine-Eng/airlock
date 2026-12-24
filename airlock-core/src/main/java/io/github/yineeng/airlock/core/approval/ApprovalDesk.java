@@ -1,6 +1,7 @@
 package io.github.yineeng.airlock.core.approval;
 
 import io.github.yineeng.airlock.core.io.AtomicFiles;
+import io.github.yineeng.airlock.core.io.Folders;
 import io.github.yineeng.airlock.core.io.LogText;
 import io.github.yineeng.airlock.core.policy.CallFingerprint;
 import java.io.IOException;
@@ -126,7 +127,7 @@ public final class ApprovalDesk {
     ApprovalDesk(Path folder, String instance, ApprovalSettings settings, Clock clock, LongSupplier nanoTime,
             Consumer<String> warnings) throws IOException {
         this.requests = folder.resolve("requests");
-        this.decisions = folder.resolve("decisions");
+        this.decisions = decisionsIn(folder);
         this.instance = Objects.requireNonNull(instance, "instance");
         this.settings = Objects.requireNonNull(settings, "settings");
         this.clock = Objects.requireNonNull(clock, "clock");
@@ -134,8 +135,13 @@ public final class ApprovalDesk {
         Objects.requireNonNull(warnings, "warnings");
         // Warnings quote text from files others wrote: every one is put on one line, whoever receives it.
         this.warnings = message -> warnings.accept(LogText.oneLine(message));
-        Files.createDirectories(requests);
-        Files.createDirectories(decisions);
+        Folders.create(requests);
+        Folders.create(decisions);
+    }
+
+    /** The decisions folder inside an approvals folder, for checking it before it is opened. */
+    public static Path decisionsIn(Path folder) {
+        return folder.resolve("decisions");
     }
 
     /**
@@ -164,14 +170,6 @@ public final class ApprovalDesk {
     /** Where decisions are read from. */
     public Path decisionsFolder() {
         return decisions;
-    }
-
-    /**
-     * Whether this process can write to the decisions folder. If it can, so can anything else
-     * running as the same user, and approvals are only as safe as everything that user runs.
-     */
-    public boolean decisionsWritable() {
-        return Files.isWritable(decisions);
     }
 
     /**

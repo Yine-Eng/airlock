@@ -90,7 +90,9 @@ class AuditTrailTest {
         guardrails = new Guardrails(policyFile, Sha256.hex(Files.readAllBytes(policyFile)),
                 PolicyLoader.load(policyFile), lockfileFile, "b".repeat(64), lockfile());
         Path config = Files.writeString(dir.resolve("airlock.yaml"), "policy: policy.yaml\n");
-        start = AuditTrail.startRecord(FileSnapshot.read(config), guardrails, approvals, EnumSet.of(Guardrail.CONFIG));
+        // What the permission checks found, not what this test's folders allow: decisions/ here is writable.
+        start = AuditTrail.startRecord(FileSnapshot.read(config), guardrails, approvals,
+                new WritableByAirlock(EnumSet.of(Guardrail.CONFIG), false));
     }
 
     // ---- starting ---------------------------------------------------------------------------------
@@ -107,10 +109,11 @@ class AuditTrailTest {
         assertThat(written.configSha256()).isEqualTo(Sha256.hex(Files.readAllBytes(dir.resolve("airlock.yaml"))));
         assertThat(written.policySha256()).isEqualTo(guardrails.policySha256());
         assertThat(written.guardrailsWritable()).containsExactly(Guardrail.CONFIG);
+        assertThat(written.decisionsWritable()).isFalse();
         assertThat(written.requestTtlSeconds()).isEqualTo(ApprovalSettings.DEFAULTS.requestTtl().toSeconds());
         assertThat(records().get(0).instance()).isEqualTo(approvals.instance());
         // The head after the start record, so there is an anchor even if airlock is killed later.
-        assertThat(stderr).contains(AuditSink.startupLine(guardrails, approvals), "airlock: audit log " + logFile
+        assertThat(stderr).contains(AuditSink.startupLine(guardrails, approvals, false), "airlock: audit log " + logFile
                 + " starts this run at 1:" + records().get(0).hash());
     }
 
@@ -181,7 +184,7 @@ class AuditTrailTest {
         // A restarted airlock, a new process with a new instance id, goes on from the log as it is
         // now, and serves again.
         AuditTrail restarted = new AuditTrail(folder, "0123456789ab", start,
-                AuditSink.startupLine(guardrails, approvals), disk::open, Duration.ofSeconds(2), stderr::add);
+                AuditSink.startupLine(guardrails, approvals, false), disk::open, Duration.ofSeconds(2), stderr::add);
         restarted.start();
         assertThat(proxy(restarted).handle(transfer(4))).isSameAs(lastAnswer);
         assertThat(forwarded).extracting(a -> a.get("amount")).containsExactly(1, 4);
@@ -366,7 +369,7 @@ class AuditTrailTest {
     }
 
     private AuditTrail trail(Duration drain) {
-        return new AuditTrail(folder, approvals.instance(), start, AuditSink.startupLine(guardrails, approvals),
+        return new AuditTrail(folder, approvals.instance(), start, AuditSink.startupLine(guardrails, approvals, false),
                 disk::open, drain, stderr::add);
     }
 

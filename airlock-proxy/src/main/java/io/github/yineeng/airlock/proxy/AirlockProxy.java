@@ -150,12 +150,6 @@ public final class AirlockProxy {
                 AirlockProxy::newRef, lockfile, lockName, approvals);
         upstreams.onToolsChanged(proxy::toolsChanged);
 
-        if (approvals.decisionsWritable()) {
-            log("warning: airlock can write to " + approvals.decisionsFolder()
-                    + ", so anything running as this user, an upstream tool included, could approve calls;"
-                    + " make that folder read-only to the user airlock runs as");
-        }
-
         // Record what is in force before the first call can arrive. If that fails, nothing is served.
         audit.start();
 

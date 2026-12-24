@@ -6,6 +6,7 @@ import io.github.yineeng.airlock.core.audit.AuditEvent.Start;
 import io.github.yineeng.airlock.core.audit.AuditEvent.Stop;
 import io.github.yineeng.airlock.core.audit.AuditEvent.Torn;
 import io.github.yineeng.airlock.core.canonical.Sha256;
+import io.github.yineeng.airlock.core.io.Folders;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -178,7 +179,7 @@ public final class AuditLog {
             Duration lockTimeout, Disk disk) throws AuditWriteException {
         Objects.requireNonNull(start, "start");
         try {
-            Files.createDirectories(folder);
+            Folders.create(folder);
         } catch (IOException e) {
             throw AuditWriteException.broken("could not create the audit folder " + folder + ": " + describe(e), e);
         }
