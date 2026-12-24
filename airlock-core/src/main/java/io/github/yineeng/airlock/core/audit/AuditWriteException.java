@@ -19,8 +19,9 @@ public final class AuditWriteException extends Exception {
          */
         NOT_WRITTEN,
         /**
-         * The log can no longer be trusted to continue: it was cut, replaced, deleted or damaged, or
-         * a write failed part way and what it wrote could not be removed, or could not be forced to disk. Every later record is refused too, until airlock is restarted.
+         * The log can no longer be trusted to continue: it was cut, replaced, deleted or damaged; a
+         * write failed part way and what it wrote could not be removed; or a record could not be
+         * forced to disk. Every later record is refused too, until airlock is restarted.
          */
         BROKEN
     }

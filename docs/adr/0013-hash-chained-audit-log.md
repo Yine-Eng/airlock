@@ -28,8 +28,12 @@ and for the lock; one still queued when its time runs out is never written. Unde
 2. continues the chain from the last complete line, which must be a valid record;
 3. seals a half-written last line, left by a writer that died, with a `torn` record naming its
    offset, length and SHA-256. The line is kept as evidence, never cut;
-4. writes the record in one write and forces it to disk before returning. A new log's folder is
-   forced too, where the system allows it.
+4. writes the record in one write and forces it to disk before returning. When a new log is
+   begun, its folder is forced too, so the new file itself survives a power cut. Java cannot force
+   a folder on Windows, so there this step is skipped: every record in the file is still forced,
+   and the only risk is losing a brand-new log file in a power cut right after it was created. The
+   next start would then say `new audit log`. On other systems, a folder that cannot be opened is
+   reported in one notice and airlock goes on.
 
 If that write fails part way, as on a full disk, the writer cuts the file back to its size before
 the write and forces the cut. That removes only bytes it has just written and never reported as

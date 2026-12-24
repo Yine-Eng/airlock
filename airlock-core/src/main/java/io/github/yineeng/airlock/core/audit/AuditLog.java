@@ -58,8 +58,11 @@ import java.util.function.Consumer;
  *       end it with a line break and seal it with a {@code torn} record naming its bytes. It is never
  *       cut away, since it is evidence.
  *   <li>Write the record and its line break in one write, and force them to disk before returning.
- *       A decision record is therefore on disk before its call can be forwarded. A new log's folder
- *       is forced too, where the system allows it, so the new file itself survives a power cut.
+ *       A decision record is therefore on disk before its call can be forwarded. When a new log is
+ *       begun, its folder is forced too, so that the new file itself survives a power cut. Java
+ *       cannot force a folder on Windows, so there the step is skipped: every record in the file is
+ *       still forced, and the only risk is losing a brand-new log file in a power cut right after it
+ *       was created, in which case the next start says "new audit log" again.
  * </ol>
  *
  * <p>If that write fails part way, as on a full disk, the file is cut back to its size before the
@@ -98,22 +101,18 @@ public final class AuditLog {
             channel.force(true);
         }
 
-        /**
-         * Forces a folder's list of files to disk. Some systems, Windows among them, cannot open a
-         * folder for this, and their file systems record a new file without it.
-         */
-        default void forceFolder(Path folder) throws IOException {
-            FileChannel channel;
-            try {
-                channel = FileChannel.open(folder, StandardOpenOption.READ);
-            } catch (IOException e) {
-                return;
-            }
-            try (channel) {
-                channel.force(true);
-            }
+        /** Opens a folder so that its list of files can be forced to disk. */
+        default FileChannel openFolder(Path folder) throws IOException {
+            return FileChannel.open(folder, StandardOpenOption.READ);
+        }
+
+        /** Whether this is Windows, where Java cannot open a folder to force it. */
+        default boolean windows() {
+            return WINDOWS;
         }
     }
+
+    private static final boolean WINDOWS = System.getProperty("os.name", "").startsWith("Windows");
 
     static final Disk DIRECT = (channel, bytes, position) -> {
         while (bytes.hasRemaining()) {
@@ -405,7 +404,7 @@ public final class AuditLog {
             try {
                 disk.force(channel);
                 if (newLog) {
-                    disk.forceFolder(folder);
+                    forceFolder();
                 }
             } catch (IOException e) {
                 throw AuditWriteException.broken("could not force the audit log " + file + " to disk: "
@@ -423,6 +422,29 @@ public final class AuditLog {
                         + tail.fragmentLength() + " bytes, left by a writer that stopped mid-write)");
             }
             return record;
+        }
+    }
+
+    /**
+     * Forces the folder's list of files to disk, so a new log file survives a power cut. Skipped on
+     * Windows, where Java cannot do it. Elsewhere, a folder that cannot be opened is reported and
+     * airlock goes on, since every record is still forced; a folder that cannot be forced breaks the
+     * log, like any record that cannot be forced.
+     */
+    private void forceFolder() throws IOException {
+        if (disk.windows()) {
+            return;
+        }
+        FileChannel channel;
+        try {
+            channel = disk.openFolder(folder);
+        } catch (IOException e) {
+            notices.accept("could not open the audit folder " + folder + " to force it to disk (" + describe(e)
+                    + "), so a brand-new log might not survive a power cut");
+            return;
+        }
+        try (channel) {
+            disk.force(channel);
         }
     }
 

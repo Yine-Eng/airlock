@@ -566,34 +566,86 @@ class AuditLogTest {
                 .hasMessageStartingWith("the audit log stopped taking records earlier: ");
     }
 
-    @Test
-    void theFolderIsForcedToDiskWhenANewLogIsBegunAndOnlyThen() throws Exception {
-        List<Path> forced = new CopyOnWriteArrayList<>();
-        AuditLog.Disk recording = new AuditLog.Disk() {
-            @Override
-            public void write(java.nio.channels.FileChannel channel, ByteBuffer bytes, long position)
-                    throws IOException {
-                AuditLog.DIRECT.write(channel, bytes, position);
-            }
+    /** A disk that records folder opening, and can pretend to be Windows or to fail opening folders. */
+    private static final class FolderDisk implements AuditLog.Disk {
+        final boolean windows;
+        final boolean canOpenFolders;
+        final List<Path> opened = new CopyOnWriteArrayList<>();
 
-            @Override
-            public void forceFolder(Path folder) throws IOException {
-                forced.add(folder);
-                AuditLog.DIRECT.forceFolder(folder);
-            }
-        };
+        FolderDisk(boolean windows, boolean canOpenFolders) {
+            this.windows = windows;
+            this.canOpenFolders = canOpenFolders;
+        }
 
-        AuditLog log = AuditLog.open(folder, ME, START, notices::add, clock, SHORT, recording);
-        assertThat(forced).containsExactly(folder);
-        log.append(allow("t"));
-        AuditLog.open(folder, OTHER, START, notices::add, clock, SHORT, recording);
-        assertThat(forced).containsExactly(folder);
+        @Override
+        public void write(java.nio.channels.FileChannel channel, ByteBuffer bytes, long position) throws IOException {
+            AuditLog.DIRECT.write(channel, bytes, position);
+        }
+
+        @Override
+        public java.nio.channels.FileChannel openFolder(Path folder) throws IOException {
+            opened.add(folder);
+            if (!canOpenFolders) {
+                throw new java.nio.file.AccessDeniedException(folder.toString());
+            }
+            // Stands in for the folder, which cannot be opened on Windows, where the tests also run.
+            return java.nio.channels.FileChannel.open(folder.resolve(AuditLog.FILE_NAME), StandardOpenOption.READ);
+        }
+
+        @Override
+        public boolean windows() {
+            return windows;
+        }
     }
 
     @Test
-    void forcingAFolderWorksOrIsSkippedWhereTheSystemCannotOpenFolders() throws Exception {
-        // On Linux and macOS this forces the folder; on Windows it is skipped. Either way, no failure.
-        AuditLog.DIRECT.forceFolder(folder);
+    void theFolderIsOpenedAndForcedWhenANewLogIsBegunAndOnlyThen() throws Exception {
+        FolderDisk disk = new FolderDisk(false, true);
+
+        AuditLog log = AuditLog.open(folder, ME, START, notices::add, clock, SHORT, disk);
+        assertThat(disk.opened).containsExactly(folder);
+        log.append(allow("t"));
+        AuditLog.open(folder, OTHER, START, notices::add, clock, SHORT, disk);
+
+        assertThat(disk.opened).containsExactly(folder);
+        assertThat(notices).containsExactly("new audit log at " + file
+                + " (if there was one before, it was deleted or moved)");
+    }
+
+    @Test
+    void onWindowsTheFolderIsNotForcedAndNothingIsSaid() throws Exception {
+        FolderDisk disk = new FolderDisk(true, false);
+
+        AuditLog.open(folder, ME, START, notices::add, clock, SHORT, disk);
+
+        assertThat(disk.opened).isEmpty();
+        assertThat(notices).containsExactly("new audit log at " + file
+                + " (if there was one before, it was deleted or moved)");
+    }
+
+    @Test
+    void elsewhereAFolderThatCannotBeOpenedIsReportedOnceAndAirlockGoesOn() throws Exception {
+        FolderDisk disk = new FolderDisk(false, false);
+
+        AuditLog log = AuditLog.open(folder, ME, START, notices::add, clock, SHORT, disk);
+        log.append(allow("t"));
+
+        assertThat(notices).containsExactly(
+                "could not open the audit folder " + folder + " to force it to disk (AccessDeniedException: "
+                        + folder + "), so a brand-new log might not survive a power cut",
+                "new audit log at " + file + " (if there was one before, it was deleted or moved)");
+        assertThat(ChainCheck.intact(file)).hasSize(2);
+    }
+
+    @Test
+    void theRealFolderIsForcedWhereTheSystemAllowsIt() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeFalse(System.getProperty("os.name").startsWith("Windows"),
+                "Java cannot open a folder on Windows");
+        List<String> said = new ArrayList<>();
+
+        AuditLog.open(folder, ME, START, said::add, clock, SHORT, AuditLog.DIRECT);
+
+        assertThat(said).noneMatch(notice -> notice.startsWith("could not open the audit folder"));
     }
 
     // ---- interrupts --------------------------------------------------------------------------------
