@@ -1,6 +1,7 @@
 # Security: what airlock protects against, and what it does not
 
-This is airlock's threat model for v0.1 as it stands after M3 (the audit log). It says what
+This is airlock's threat model for v0.1 as it stands after M3 (the audit log and the permission
+checks). It says what
 airlock is trusted to do, under which setup, and where its protection ends. No part of it should be
 read as "airlock makes an agent safe"; it makes specific things impossible or visible.
 
@@ -42,6 +43,13 @@ guardrail files (see the checklist below):
   (ADR 0011)
 - **Nothing running as airlock can approve a call.** airlock only reads `decisions/`. An upstream
   server, or anything else running as airlock's user, cannot write a decision.
+- **airlock does not start on files others can change.** Before it reads the config, and before
+  it creates or starts anything, airlock checks who besides their owner could change the config,
+  the policy, the lockfile, `requests/`, `decisions/`, the audit folder and its files, and every
+  folder above them. If anyone else could, it exits with code 2 and says why. A decision file
+  that others could change is ignored when it is read, so the call is not approved. (ADR 0014)
+- **Nothing airlock writes can be changed by others.** On Linux and macOS its folders are 0755
+  and its files 0644, whatever the umask.
 - **What a person approves is what they were shown.** The approval is tied to the call text that
   was displayed; a request file rewritten to show something else cannot approve the real call. Text
   in the arguments cannot disguise itself on screen (control codes, right-to-left overrides).
@@ -75,10 +83,27 @@ guardrail files (see the checklist below):
   as its user, an upstream included, can rewrite it as well. That is the case a saved head catches.
 - **A missing stop record proves nothing.** A client that kills airlock, as most do on Windows,
   leaves no stop record, so `verify` only notes it. Calls running at that moment have no result.
-- **The guardrail files are not protected by airlock.** Whoever can write the policy, the lockfile
-  or the config controls airlock from its next start. The start record carries the SHA-256 of all
-  three, as parsed, and which of them airlock's user can write, so a change shows in the log.
-  Refusing files that others can write follows in its own change.
+- **airlock's own user may change the guardrail files.** airlock refuses files that other users
+  can change, but not files its own user can change, because that user may be you. It warns
+  instead, and the start record lists them (`guardrails_writable`). Anything running as that
+  user, an upstream included, could then change the policy for the next start. Make them
+  read-only to that user (checklist below). The start record carries the SHA-256 of all three
+  files, so a change shows in the log.
+- **The permission check sees only what Java shows.** On Linux and macOS it reads the mode bits.
+  Access lists added with `setfacl` (Linux) or `chmod +a` (macOS) are not read. On macOS they do
+  not show in the mode bits at all. On Windows, Java reports only plain allow and deny entries
+  and skips other kinds, such as conditional entries. An entry whose rights Java cannot name is
+  refused, because airlock cannot tell what it allows. Do not use access lists to give others
+  write access near airlock's files.
+- **A group is trusted by its name.** On Linux and macOS, a group that may write counts as the
+  owner's own only if it has the owner's name, the usual private group. airlock does not check
+  who is in it. Someone added to that group could change the files.
+- **The check runs at startup.** Permissions changed while airlock runs are not noticed until
+  the next start. The exception is decision files, which are checked as each one is read.
+- **airlock's own program and the upstream programs are not checked.** The check covers the files
+  above. It does not cover the airlock jar, the Java installation, or the programs the config
+  starts. Whoever can replace one of those controls airlock. Keep them where only you or root can
+  write.
 - **Upstream servers are not sandboxed.** A malicious upstream can do anything airlock's user can,
   apart from approving calls. Choose upstreams as you would any program you run, and pin their
   versions.
@@ -104,7 +129,8 @@ guardrail files (see the checklist below):
 1. Run airlock as a user that **cannot write** `airlock.approvals/decisions/`. The startup line
    should say `decisionsWritable=false`, with no warning. The Docker image does this.
 2. Make the config, the policy and the lockfile **read-only to that user**, so an upstream server
-   cannot change them for the next start. In the Docker image they belong to root.
+   cannot change them for the next start. airlock refuses them if other users can change them,
+   but only warns about its own user. In the Docker image they belong to root.
 3. Decide approvals as a different user (in Docker: `docker exec -u root`), and read the call
    shown before typing its reference.
 4. Review every `airlock lock` change before committing the lockfile, and pin upstream versions.

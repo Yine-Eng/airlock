@@ -1,5 +1,6 @@
 package io.github.yineeng.airlock.core.audit;
 
+import io.github.yineeng.airlock.core.io.NewFiles;
 import java.io.IOException;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
@@ -113,9 +114,12 @@ final class AuditLock {
             if (!shared && gapLeft > 0) {
                 TimeUnit.NANOSECONDS.sleep(gapLeft);
             }
+            if (!shared) {
+                NewFiles.createFileIfMissing(lockFile); // never with permissions others could write through
+            }
             channel = shared
                     ? FileChannel.open(lockFile, StandardOpenOption.READ)
-                    : FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+                    : FileChannel.open(lockFile, StandardOpenOption.WRITE);
             while (true) {
                 FileLock lock;
                 try {

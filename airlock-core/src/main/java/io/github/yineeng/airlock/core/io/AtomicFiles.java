@@ -13,9 +13,9 @@ import java.util.HexFormat;
 /**
  * Writes files so that a reader, or a crash, never sees one half written.
  *
- * <p>The files get the same permissions as any file the process creates (on Linux and macOS, as
- * its umask allows). They are not made private to their owner: airlock and the person approving
- * calls may be different users, and each has to read what the other wrote.
+ * <p>Each file is made by {@link NewFiles}: on Linux and macOS it is 0644 whatever the umask, so
+ * nobody but its owner can change it, and the person approving calls, who may be another user, can
+ * still read it.
  */
 public final class AtomicFiles {
 
@@ -65,17 +65,20 @@ public final class AtomicFiles {
     }
 
     /**
-     * A new file next to the target holding the text. Not {@code Files.createTempFile}: on Linux
-     * and macOS that makes the file readable by its owner only.
+     * A new file next to the target holding the text. Its permissions are set when it is created,
+     * before the text is written, and the move keeps them.
      */
     private static Path writeTemp(Path target, String text) throws IOException {
         byte[] id = new byte[8];
         RANDOM.nextBytes(id);
         Path temp = target.resolveSibling("." + target.getFileName() + "." + HexFormat.of().formatHex(id) + ".tmp");
         try {
-            Files.writeString(temp, text, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+            NewFiles.createFile(temp);
         } catch (FileAlreadyExistsException e) {
             throw e; // not ours to delete
+        }
+        try {
+            Files.writeString(temp, text, StandardOpenOption.WRITE);
         } catch (IOException e) {
             Files.deleteIfExists(temp);
             throw e;

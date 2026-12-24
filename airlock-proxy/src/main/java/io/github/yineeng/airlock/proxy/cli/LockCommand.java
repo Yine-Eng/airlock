@@ -3,6 +3,8 @@ package io.github.yineeng.airlock.proxy.cli;
 import io.github.yineeng.airlock.core.io.LogText;
 import io.github.yineeng.airlock.core.lock.LockfileException;
 import io.github.yineeng.airlock.core.lock.ToolLockfile;
+import io.github.yineeng.airlock.core.permission.Finding;
+import io.github.yineeng.airlock.core.permission.ItemKind;
 import io.github.yineeng.airlock.core.policy.PolicyException;
 import io.github.yineeng.airlock.core.policy.PolicyToolCheck;
 import io.github.yineeng.airlock.proxy.AirlockConfig;
@@ -16,6 +18,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.Callable;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
@@ -38,16 +41,31 @@ final class LockCommand implements Callable<Integer> {
     @Override
     public Integer call() {
         PrintStream out = System.out;
+        PermissionChecks permissions = PermissionChecks.forThisMachine();
+        // As in 'serve': the config names the programs airlock runs, so it is checked before it is read.
+        Finding configFound = permissions.check(config, ItemKind.FILE, Optional.empty());
+        if (configFound.refused()) {
+            return 2;
+        }
         AirlockConfig cfg;
         Path lockPath;
-        GuardrailFiles.LoadedPolicy policy;
         try {
             cfg = ConfigLoader.load(config);
             lockPath = ConfigLoader.lockfileFor(config);
-            policy = GuardrailFiles.policy(cfg.policyFile());
         } catch (ConfigLoader.ConfigException e) {
             System.err.println("airlock: invalid config: " + e.getMessage());
             return 2;
+        }
+        // The policy, and the lockfile or, before the first lock, the folder it will be written to:
+        // all before any upstream starts.
+        Finding policyFound = permissions.check(cfg.policyFile(), ItemKind.FILE, configFound.owner());
+        Finding lockfileFound = permissions.check(lockPath, ItemKind.FILE, configFound.owner());
+        if (PermissionChecks.anyRefused(policyFound, lockfileFound)) {
+            return 2;
+        }
+        GuardrailFiles.LoadedPolicy policy;
+        try {
+            policy = GuardrailFiles.policy(cfg.policyFile());
         } catch (GuardrailFiles.Problem e) {
             System.err.println("airlock: " + e.getMessage());
             return 2;

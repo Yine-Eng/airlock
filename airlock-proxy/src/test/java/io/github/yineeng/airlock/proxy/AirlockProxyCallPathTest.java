@@ -90,7 +90,7 @@ class AirlockProxyCallPathTest {
 
     @BeforeEach
     void setUp() throws IOException {
-        approvals = ApprovalDesk.open(dir.resolve("airlock.approvals"), ApprovalSettings.DEFAULTS, deskWarnings::add);
+        approvals = ApprovalDesk.open(dir.resolve("airlock.approvals"), ApprovalSettings.DEFAULTS, file -> List.of(), deskWarnings::add);
         Path policyFile = Files.writeString(dir.resolve("policy.yaml"), POLICY);
         ToolRegistry registry = new ToolRegistry();
         registry.register("brokerage", "transfer");

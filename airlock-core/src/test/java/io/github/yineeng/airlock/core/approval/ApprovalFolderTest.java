@@ -315,7 +315,7 @@ class ApprovalFolderTest {
     }
 
     private ApprovalDesk desk(String instance) throws IOException {
-        return new ApprovalDesk(folder, instance, ApprovalSettings.DEFAULTS, wall, () -> nanos, warnings::add);
+        return new ApprovalDesk(folder, instance, ApprovalSettings.DEFAULTS, wall, () -> nanos, file -> List.of(), warnings::add);
     }
 
     private static void hold(ApprovalDesk desk, CallFingerprint call, String ref) throws IOException {

@@ -64,7 +64,7 @@ class ApprovalCommandsTest {
                   approval_ttl: 5m
                 """);
         approvals = ConfigLoader.approvalsFor(config);
-        desk = ApprovalDesk.open(approvals, ApprovalSettings.DEFAULTS, warnings::add);
+        desk = ApprovalDesk.open(approvals, ApprovalSettings.DEFAULTS, file -> List.of(), warnings::add);
     }
 
     // ---- pending -------------------------------------------------------------------------------

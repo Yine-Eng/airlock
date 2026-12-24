@@ -16,6 +16,7 @@ import java.io.IOException;
 import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -56,7 +57,9 @@ class PolicyEnforcementE2ETest {
         String argFileRef = "@" + argFile.toString().replace('\\', '/');
 
         // Tests run from the airlock-proxy directory; the example lives at the repository root.
-        Path examplePolicy = Path.of("..", "examples", "policy.yaml").toAbsolutePath().normalize();
+        // A copy in the test's own folder: the checkout's permissions are not what this test is about.
+        Path examplePolicy = dir.resolve("policy.yaml");
+        Files.copy(Path.of("..", "examples", "policy.yaml"), examplePolicy, StandardCopyOption.REPLACE_EXISTING);
         Path config = dir.resolve("airlock.yaml");
         Files.writeString(config, """
                 policy: '%s'

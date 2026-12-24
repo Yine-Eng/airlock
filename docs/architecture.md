@@ -12,29 +12,62 @@ Status: M3 (the audit log). What airlock protects against, and what it does not,
 
 ```
 airlock serve --config airlock.yaml
-   1. read airlock.yaml once; parse and fingerprint the same bytes    ConfigLoader, FileSnapshot
+   1. check airlock.yaml: nobody else may change it, or any folder     PermissionChecks,
+      above it                                                         GuardrailCheck
+   2. read airlock.yaml once; parse and fingerprint the same bytes     ConfigLoader, FileSnapshot
       (strict)
-   2. read policy.yaml and airlock.lock once each; parse and           GuardrailFiles, FileSnapshot
+   3. check policy.yaml, airlock.lock, requests/, decisions/ and the   PermissionChecks,
+      audit folder; a missing one through the folder it would be       GuardrailCheck
+      created in
+   4. read policy.yaml and airlock.lock once each; parse and           GuardrailFiles, FileSnapshot
       fingerprint the same bytes
-   3. parse the policy; parse the lockfile and recompute every         PolicyLoader, ToolLockfile
+   5. parse the policy; parse the lockfile and recompute every         PolicyLoader, ToolLockfile
       tool's fingerprint (a mismatch means it was edited by hand)
-   4. launch the upstreams and list their tools                        UpstreamConnections
-   5. compare each live definition with the lockfile:                  ToolLockfile.compare
+   6. create the missing folders of <config base>.approvals/ and       ApprovalDesk, NewFiles
+      <config base>.audit/
+   7. check those folders again, and audit.jsonl and audit.lock if     PermissionChecks
+      they are there; print who owns each guardrail file, and warn
+      about any airlock's own user can change
+   8. launch the upstreams and list their tools                        UpstreamConnections
+   9. compare each live definition with the lockfile:                  ToolLockfile.compare
         identical → served   changed or new → hidden   missing → warning
-   6. check the policy against the locked input schemas                PolicyToolCheck
-   7. open the approvals folder <config base>.approvals/ (requests/,   ApprovalDesk
-      decisions/); warn if airlock can write decisions/
-   8. open the audit log <config base>.audit/audit.jsonl and write     AuditTrail, AuditLog
+  10. check the policy against the locked input schemas                PolicyToolCheck
+  11. open the audit log <config base>.audit/audit.jsonl and write     AuditTrail, AuditLog
       the start record: config, policy and lockfile with the SHA-256
       of their bytes, which of them airlock's user can write, the
       decisions folder and whether airlock can write it, this
       process's id and the approval time limits; print the head
-   9. serve
+  12. serve
 ```
 
-Any problem in steps 1–3, 6 or 7 stops airlock with exit code 2; an upstream that fails to start,
-or an audit log that cannot be opened, stops it with exit code 1. `airlock lock` runs steps 1–4 and 6 against the live definitions and
-writes the lockfile instead of serving.
+A permission check that fails, or any problem in steps 2, 4, 5 or 10, stops airlock with exit code
+2. Nothing is created before step 6, and no upstream starts before step 8. An audit folder that
+cannot be created, an upstream that fails to start, or an audit log that cannot be opened stops it
+with exit code 1. `airlock lock` checks the config, the policy and the lockfile (or the folder it
+would be written in), then runs steps 2, 4, 5, 8 and 10 against the live definitions and writes
+the lockfile instead of serving.
+
+## Permission checks
+
+```
+for each guardrail file or folder:
+  follow the path one name at a time, links included           PathWalk
+  read who owns each folder on the way, and who may change it  DiskInspector (mode bits or
+                                                               Windows access list)
+  refuse if anyone but the owner, airlock's user or root       GuardrailCheck, Identity
+  (Windows: TrustedInstaller, SYSTEM, Administrators) could
+  change, replace or add to what matters
+```
+
+- Folders above the item count only for what replaces something on the way. The item's own
+  folder, `decisions/` and the audit folder also count for new files. The sticky bit is accepted
+  above the item only. The whole rule is in ADR 0014.
+- Every finding also says whether airlock's own user can change the item. That one answer feeds
+  the warnings, the startup line and the start record.
+- Each decision file is checked again when it is read (`OthersCanChange`). One that others could
+  change never counts.
+- `NewFiles` creates everything airlock writes: folders 0755 and files 0644 on Linux and macOS,
+  whatever the umask.
 
 ## Request path
 
@@ -106,8 +139,8 @@ airlock (ApprovalDesk)                 airlock.approvals/              a person 
   If it can never count (expired, dated before the call, for another call or ref, invalid), the
   call is held again under a new ref whose request file names the old one (ADR 0011).
 - How long a call has waited is measured with `System.nanoTime`. Files are written atomically
-  (temporary file, then rename) with the user's normal file permissions, since airlock and the
-  person deciding are meant to be different users.
+  (temporary file, then rename). On Linux and macOS they are 0644: the person deciding, meant to
+  be a different user, can read them, and nobody else can change them.
 
 ## Components
 
@@ -130,6 +163,9 @@ airlock (ApprovalDesk)                 airlock.approvals/              a person 
 | `ApprovalFolder` | airlock-core | The person's side: list waiting calls, check one, write a decision. |
 | `HeldCall`, `ApprovalDecision`, `ApprovalSettings` | airlock-core | The request and decision files, strictly parsed; the time limits. |
 | `AtomicFiles` | airlock-core | Write a file so readers never see it half written. |
+| `NewFiles` | airlock-core | Create every file and folder airlock writes, so that nobody else can change it, whatever the umask. |
+| `GuardrailCheck`, `PathWalk`, `DiskInspector`, `Identity`, `Finding` | airlock-core | Who besides its owner could change a guardrail file, along the whole path; airlock's own account and the trusted ones (ADR 0014). |
+| `PermissionChecks` | airlock-proxy | Run the checks for `serve` and `lock`, print every refusal, the owners line and the warnings. |
 | `AuditLog`, `AuditLock`, `LogTail` | airlock-core | The audit log writer: one thread, a lock file shared by processes, sealing half-written lines. |
 | `AuditRecord`, `AuditEvent` | airlock-core | The record format: strict parsing, canonical bytes. |
 | `AuditVerifier`, `AuditReport`, `AuditHead` | airlock-core | Check a whole log; what was found; a saved head. |
@@ -194,8 +230,8 @@ Verified against MCP Java SDK 2.1.0 (and the first point also against 2.2.1):
 - **The lockfile is not signed.** Anyone who can write the lockfile and the policy can approve
   anything, as with any configuration file. Hand edits that do not recompute the fingerprint are
   caught at startup. The start record carries the SHA-256 of both files, so a changed file shows
-  in the log from the first start that used it. Refusing world-writable guardrail files follows in
-  its own change.
+  in the log from the first start that used it. airlock refuses the files if other users can
+  change them (ADR 0014), but its own user is only warned about.
 - **The tool list is fixed at startup.** airlock advertises `listChanged: false`. A tool an
   upstream adds while airlock runs is ignored, and a changed one is blocked (ADR 0009); both need
   `airlock lock` and a restart. A tool an upstream removes is still advertised and fails upstream

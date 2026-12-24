@@ -1,6 +1,7 @@
 package io.github.yineeng.airlock.core.approval;
 
 import io.github.yineeng.airlock.core.io.AtomicFiles;
+import io.github.yineeng.airlock.core.io.NewFiles;
 import io.github.yineeng.airlock.core.io.LogText;
 import io.github.yineeng.airlock.core.policy.CallFingerprint;
 import java.io.IOException;
@@ -14,6 +15,7 @@ import java.time.Instant;
 import java.util.HexFormat;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Consumer;
@@ -47,7 +49,8 @@ import java.util.regex.Pattern;
  * </ul>
  *
  * <p>A decision that can never count (an approval that expired unused, one dated before the call
- * was held, one for a different call or ref, or a file that is not a valid decision) would block
+ * was held, one for a different call or ref, a file that is not a valid decision, or one that
+ * someone else could have changed, see {@link OthersCanChange}) would block
  * its ref for good: airlock cannot delete it, and a person cannot replace it. The call is then held
  * again under a new ref, in a new request file that names the old ref, with a fresh request
  * lifetime. A decision that may still count later (a file that cannot be opened right now, or an
@@ -110,6 +113,10 @@ public final class ApprovalDesk {
     private record Invalid(String problems) implements DecisionFile {
     }
 
+    /** Someone else could have changed the file, so what it says may not be the person's decision. */
+    private record Changeable(String reasons) implements DecisionFile {
+    }
+
     private record Found(ApprovalDecision decision) implements DecisionFile {
     }
 
@@ -120,35 +127,49 @@ public final class ApprovalDesk {
     private final Clock clock;
     private final LongSupplier nanoTime;
     private final Consumer<String> warnings;
+    private final OthersCanChange othersCanChange;
     /** The calls this process holds, by fingerprint, oldest first. */
     private final Map<String, Entry> held = new LinkedHashMap<>();
 
     ApprovalDesk(Path folder, String instance, ApprovalSettings settings, Clock clock, LongSupplier nanoTime,
-            Consumer<String> warnings) throws IOException {
-        this.requests = folder.resolve("requests");
-        this.decisions = folder.resolve("decisions");
+            OthersCanChange othersCanChange, Consumer<String> warnings) throws IOException {
+        this.requests = requestsIn(folder);
+        this.decisions = decisionsIn(folder);
         this.instance = Objects.requireNonNull(instance, "instance");
         this.settings = Objects.requireNonNull(settings, "settings");
         this.clock = Objects.requireNonNull(clock, "clock");
         this.nanoTime = Objects.requireNonNull(nanoTime, "nanoTime");
+        this.othersCanChange = Objects.requireNonNull(othersCanChange, "othersCanChange");
         Objects.requireNonNull(warnings, "warnings");
         // Warnings quote text from files others wrote: every one is put on one line, whoever receives it.
         this.warnings = message -> warnings.accept(LogText.oneLine(message));
-        Files.createDirectories(requests);
-        Files.createDirectories(decisions);
+        NewFiles.createFolders(requests);
+        NewFiles.createFolders(decisions);
+    }
+
+    /** The requests folder inside an approvals folder, for checking it before it is opened. */
+    public static Path requestsIn(Path folder) {
+        return folder.resolve("requests");
+    }
+
+    /** The decisions folder inside an approvals folder, for checking it before it is opened. */
+    public static Path decisionsIn(Path folder) {
+        return folder.resolve("decisions");
     }
 
     /**
      * Opens the approvals folder, creating its two parts if they are missing.
      *
+     * @param othersCanChange checks each decision file before it is read
      * @param warnings receives a line for each decision file that is ignored, and why; each is one
      *     line, with any text quoted from a file escaped by {@link LogText#oneLine}
      */
-    public static ApprovalDesk open(Path folder, ApprovalSettings settings, Consumer<String> warnings) throws IOException {
+    public static ApprovalDesk open(Path folder, ApprovalSettings settings, OthersCanChange othersCanChange,
+            Consumer<String> warnings) throws IOException {
         byte[] id = new byte[6];
         RANDOM.nextBytes(id);
         return new ApprovalDesk(folder, HexFormat.of().formatHex(id), settings, Clock.systemUTC(), System::nanoTime,
-                warnings);
+                othersCanChange, warnings);
     }
 
     /** This process's id, written into every call it holds. */
@@ -164,14 +185,6 @@ public final class ApprovalDesk {
     /** Where decisions are read from. */
     public Path decisionsFolder() {
         return decisions;
-    }
-
-    /**
-     * Whether this process can write to the decisions folder. If it can, so can anything else
-     * running as the same user, and approvals are only as safe as everything that user runs.
-     */
-    public boolean decisionsWritable() {
-        return Files.isWritable(decisions);
     }
 
     /**
@@ -205,6 +218,10 @@ public final class ApprovalDesk {
             }
             case Invalid invalid -> {
                 return holdAgain(fingerprint, entry, newRef, "its decision file is not valid: " + invalid.problems());
+            }
+            case Changeable changeable -> {
+                return holdAgain(fingerprint, entry, newRef, "its decision file is ignored, because someone else could"
+                        + " have changed it: " + changeable.reasons());
             }
             case Found found -> decision = found.decision();
         }
@@ -322,6 +339,10 @@ public final class ApprovalDesk {
         } catch (IOException e) {
             warnings.accept("ignoring " + file + " for now: cannot read it (" + e.getClass().getSimpleName() + ")");
             return new Unopenable();
+        }
+        List<String> reasons = othersCanChange.reasons(file);
+        if (!reasons.isEmpty()) {
+            return new Changeable(String.join("; ", reasons));
         }
         try {
             return new Found(ApprovalDecision.parse(json, file.toString()));

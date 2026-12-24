@@ -5,7 +5,6 @@ import io.github.yineeng.airlock.core.audit.AuditEvent;
 import io.github.yineeng.airlock.core.audit.AuditEvent.Approval;
 import io.github.yineeng.airlock.core.audit.AuditEvent.CallDecision;
 import io.github.yineeng.airlock.core.audit.AuditEvent.CallResult;
-import io.github.yineeng.airlock.core.audit.AuditEvent.Guardrail;
 import io.github.yineeng.airlock.core.audit.AuditEvent.ResultOutcome;
 import io.github.yineeng.airlock.core.audit.AuditEvent.Start;
 import io.github.yineeng.airlock.core.audit.AuditHead;
@@ -20,7 +19,6 @@ import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
@@ -102,23 +100,23 @@ public final class AuditTrail implements AuditSink {
      *
      * @param folder the audit folder, holding {@value AuditLog#FILE_NAME}
      * @param config the config file and the SHA-256 of the bytes it was parsed from
-     * @param guardrailsWritable which guardrail files airlock's own user can write
+     * @param writable what airlock's own user could change, as the permission checks found
      */
     public static AuditTrail of(Path folder, FileSnapshot config, Guardrails guardrails, ApprovalDesk approvals,
-            Set<Guardrail> guardrailsWritable) {
+            WritableByAirlock writable) {
         return new AuditTrail(folder, approvals.instance(),
-                startRecord(config, guardrails, approvals, guardrailsWritable),
-                AuditSink.startupLine(guardrails, approvals), AuditLog::open, DRAIN,
+                startRecord(config, guardrails, approvals, writable),
+                AuditSink.startupLine(guardrails, approvals, writable.decisions()), AuditLog::open, DRAIN,
                 line -> System.err.println(line));
     }
 
     /** What the start record says: the files in force, by the SHA-256 of the bytes that were parsed. */
     static Start startRecord(FileSnapshot config, Guardrails guardrails, ApprovalDesk approvals,
-            Set<Guardrail> guardrailsWritable) {
+            WritableByAirlock writable) {
         return new Start(AirlockProxy.VERSION, absolute(config.path()), config.sha256(),
                 absolute(guardrails.policyFile()), guardrails.policySha256(),
                 absolute(guardrails.lockfileFile()), guardrails.lockfileSha256(),
-                absolute(approvals.decisionsFolder()), approvals.decisionsWritable(), guardrailsWritable,
+                absolute(approvals.decisionsFolder()), writable.decisions(), writable.guardrails(),
                 approvals.settings().requestTtl().toSeconds(), approvals.settings().approvalTtl().toSeconds());
     }
 
