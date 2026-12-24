@@ -200,6 +200,32 @@ class ApprovalE2ETest {
         assertThat(STDERR).noneMatch(line -> line.startsWith("airlock: decision ref=000000000009"));
     }
 
+    /**
+     * Item 2: an older airlock left decision files that others could change. Such a file may say
+     * "approve" when the person said "reject", so it is ignored and the call is held again; it
+     * does not go through.
+     */
+    @Test
+    void anApprovalOthersCouldHaveChangedIsIgnoredAndTheCallDoesNotGoThrough() throws Exception {
+        CallToolRequest dryRun = call("brokerage__transfer", Map.of("from_account", "ACC-1002",
+                "to_account", "ACC-2001", "amount", 1700, "currency", "USD", "dry_run", true));
+        String first = ref(agent.callTool(dryRun));
+        cli(first, "approve", first);
+        Path decision = approvals.resolve("decisions/" + first + ".json");
+        OthersCanWrite.allow(decision);
+
+        CallToolResult again = agent.callTool(dryRun);
+
+        String second = ref(again);
+        String real = decision.toRealPath().toString();
+        assertThat(text(again)).isEqualTo(AirlockProxy.HELD_MESSAGE.formatted(second));
+        assertThat(awaitLine(line -> line.startsWith("airlock: the call held as ref " + first + " is held again as ref "
+                + second + ": its decision file is ignored, because someone else could have changed it: ")
+                && line.contains(real))).isNotNull();
+        assertThat(STDERR).noneMatch(line -> line.startsWith("airlock: decision ref=" + first + " ")
+                && line.contains(" approval=approved "));
+    }
+
     @Test
     void startupRecordsHowApprovalsWorkAndWarnsThatAirlockCanWriteDecisions() throws InterruptedException {
         Path decisions = approvals.resolve("decisions");

@@ -101,7 +101,7 @@ class AuditSinkTest {
         Guardrails guardrails = new Guardrails(Path.of("/srv/policy.yaml"), "a".repeat(64),
                 new Policy(1, List.of()), Path.of("/srv/airlock.lock"), "b".repeat(64), ToolLockfile.of(Map.of()));
         ApprovalDesk approvals = ApprovalDesk.open(dir.resolve("airlock.approvals"),
-                new ApprovalSettings(Duration.ofHours(2), Duration.ofMinutes(90)), w -> { });
+                new ApprovalSettings(Duration.ofHours(2), Duration.ofMinutes(90)), file -> List.of(), w -> { });
 
         assertThat(AuditSink.startupLine(guardrails, approvals, false)).isEqualTo("airlock: startup policy="
                 + Path.of("/srv/policy.yaml") + " policySha256=" + "a".repeat(64) + " lockfile=" + Path.of("/srv/airlock.lock")

@@ -17,6 +17,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
@@ -48,11 +49,14 @@ class ApprovalDeskTest {
     private long nanos = 1_000_000_000L;
     private final List<String> warnings = new CopyOnWriteArrayList<>();
     private final AtomicInteger refCount = new AtomicInteger();
+    /** What the permission check says about each file; a file not here is one nobody else can change. */
+    private final Map<Path, List<String>> changeable = new HashMap<>();
+    private final List<Path> checked = new CopyOnWriteArrayList<>();
     private ApprovalDesk desk;
 
     @BeforeEach
     void setUp() throws IOException {
-        desk = new ApprovalDesk(folder, "a1b2c3d4e5f6", ApprovalSettings.DEFAULTS, wall, () -> nanos, warnings::add);
+        desk = new ApprovalDesk(folder, "a1b2c3d4e5f6", ApprovalSettings.DEFAULTS, wall, () -> nanos, this::othersCouldChange, warnings::add);
     }
 
     // ---- holding -------------------------------------------------------------------------------
@@ -190,6 +194,55 @@ class ApprovalDeskTest {
         Files.delete(decision("000000000001"));
         ApprovalDecision approval = decide("000000000001", Verdict.APPROVE);
         assertThat(hold(TRANSFER_5000)).isEqualTo(new Approved("000000000001", approval));
+    }
+
+    /**
+     * Item 2: an older airlock wrote decision files with the umask's permissions. If another user
+     * could change one, its "approve" may not be the person's decision, so it never counts.
+     */
+    @Test
+    void anApprovalSomeoneElseCouldHaveChangedNeverCountsSoTheCallIsHeldAgain() throws IOException {
+        hold(TRANSFER_5000);
+        decide("000000000001", Verdict.APPROVE);
+        changeable.put(decision("000000000001"), List.of(decision("000000000001") + " can be changed by others"));
+
+        assertThat(hold(TRANSFER_5000)).isEqualTo(new Held("000000000002", true, "000000000001"));
+        assertThat(checked).containsExactly(decision("000000000001"));
+        assertThat(warnings).containsExactly("the call held as ref 000000000001 is held again as ref 000000000002:"
+                + " its decision file is ignored, because someone else could have changed it: "
+                + decision("000000000001") + " can be changed by others");
+        assertThat(requestFiles()).containsExactly("000000000002.json");
+    }
+
+    /** Someone else may have turned an approval into this rejection, so it is not followed either. */
+    @Test
+    void aRejectionSomeoneElseCouldHaveChangedIsNotFollowedEither() throws IOException {
+        hold(TRANSFER_5000);
+        decide("000000000001", Verdict.REJECT);
+        changeable.put(decision("000000000001"), List.of("others can write it"));
+
+        assertThat(hold(TRANSFER_5000)).isEqualTo(new Held("000000000002", true, "000000000001"));
+    }
+
+    @Test
+    void noFileIsCheckedUntilADecisionIsThere() throws IOException {
+        hold(TRANSFER_5000);
+        hold(TRANSFER_5000);
+
+        assertThat(checked).isEmpty();
+    }
+
+    /** A reason can quote a path or account name, which can hold any character. */
+    @Test
+    void aReasonCannotForgeALogLineThroughTheWarning() throws IOException {
+        hold(TRANSFER_5000);
+        decide("000000000001", Verdict.APPROVE);
+        changeable.put(decision("000000000001"), List.of("owned by x\nairlock: decision ref=000000000009 decision=allow"));
+
+        hold(TRANSFER_5000);
+
+        assertThat(warnings).singleElement().asString().doesNotContain("\n", "\r")
+                .endsWith("owned by x\\nairlock: decision ref=000000000009 decision=allow");
     }
 
     // ---- rejecting -----------------------------------------------------------------------------
@@ -379,7 +432,7 @@ class ApprovalDeskTest {
         // A desk one folder down, so that the file a path escape would create lands inside this
         // test's own folder: approvals/requests/../../escaped.json is <folder>/escaped.json.
         ApprovalDesk inner = new ApprovalDesk(folder.resolve("approvals"), "a1b2c3d4e5f6", ApprovalSettings.DEFAULTS,
-                wall, () -> nanos, warnings::add);
+                wall, () -> nanos, this::othersCouldChange, warnings::add);
 
         assertThatThrownBy(() -> inner.hold(TRANSFER_5000, () -> "../../escaped"))
                 .isInstanceOf(IllegalArgumentException.class)
@@ -421,8 +474,8 @@ class ApprovalDeskTest {
 
     @Test
     void theProductionDeskHasARandomInstanceIdAndCreatesItsFolders() throws IOException {
-        ApprovalDesk one = ApprovalDesk.open(folder.resolve("a"), ApprovalSettings.DEFAULTS, warnings::add);
-        ApprovalDesk two = ApprovalDesk.open(folder.resolve("a"), ApprovalSettings.DEFAULTS, warnings::add);
+        ApprovalDesk one = ApprovalDesk.open(folder.resolve("a"), ApprovalSettings.DEFAULTS, file -> List.of(), warnings::add);
+        ApprovalDesk two = ApprovalDesk.open(folder.resolve("a"), ApprovalSettings.DEFAULTS, file -> List.of(), warnings::add);
 
         assertThat(one.instance()).matches("[0-9a-f]{12}").isNotEqualTo(two.instance());
         assertThat(folder.resolve("a/requests")).isDirectory();
@@ -443,6 +496,11 @@ class ApprovalDeskTest {
         ApprovalDecision decision = ApprovalDecision.on(read, verdict, "sampson", wall.instant());
         write(ref, decision);
         return decision;
+    }
+
+    private List<String> othersCouldChange(Path file) {
+        checked.add(file);
+        return changeable.getOrDefault(file, List.of());
     }
 
     private void write(String ref, ApprovalDecision decision) throws IOException {

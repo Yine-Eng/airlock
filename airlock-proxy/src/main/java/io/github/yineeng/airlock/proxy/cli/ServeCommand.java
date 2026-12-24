@@ -1,8 +1,9 @@
 package io.github.yineeng.airlock.proxy.cli;
 
 import io.github.yineeng.airlock.core.approval.ApprovalDesk;
-import io.github.yineeng.airlock.core.io.Folders;
+import io.github.yineeng.airlock.core.audit.AuditLog;
 import io.github.yineeng.airlock.core.io.LogText;
+import io.github.yineeng.airlock.core.io.NewFiles;
 import io.github.yineeng.airlock.core.permission.Finding;
 import io.github.yineeng.airlock.core.permission.ItemKind;
 import io.github.yineeng.airlock.core.permission.Who;
@@ -63,6 +64,7 @@ final class ServeCommand implements Callable<Integer> {
         }
         AirlockConfig cfg = loaded.config();
         Path approvalsFolder = ConfigLoader.approvalsFor(config);
+        Path requestsFolder = ApprovalDesk.requestsIn(approvalsFolder);
         Path decisionsFolder = ApprovalDesk.decisionsIn(approvalsFolder);
         Path auditFolder = ConfigLoader.auditFor(config);
 
@@ -71,9 +73,10 @@ final class ServeCommand implements Callable<Integer> {
         Optional<Who> configOwner = configFound.owner();
         Finding policyFound = permissions.check(cfg.policyFile(), ItemKind.FILE, configOwner);
         Finding lockfileFound = permissions.check(lockfile, ItemKind.FILE, configOwner);
+        Finding requestsFound = permissions.check(requestsFolder, ItemKind.FOLDER, configOwner);
         Finding decisionsFound = permissions.check(decisionsFolder, ItemKind.FOLDER, configOwner);
         Finding auditFound = permissions.check(auditFolder, ItemKind.FOLDER, configOwner);
-        if (PermissionChecks.anyRefused(policyFound, lockfileFound, decisionsFound, auditFound)) {
+        if (PermissionChecks.anyRefused(policyFound, lockfileFound, requestsFound, decisionsFound, auditFound)) {
             return 2;
         }
 
@@ -89,13 +92,13 @@ final class ServeCommand implements Callable<Integer> {
         ApprovalDesk approvals;
         try {
             approvals = ApprovalDesk.open(approvalsFolder, cfg.approvalSettings(),
-                    warning -> System.err.println("airlock: " + warning));
+                    permissions.othersCanChange(configOwner), warning -> System.err.println("airlock: " + warning));
         } catch (IOException e) {
             System.err.println("airlock: cannot open the approvals folder " + approvalsFolder + ": " + e);
             return 2;
         }
         try {
-            Folders.create(auditFolder);
+            NewFiles.createFolders(auditFolder);
         } catch (FileAlreadyExistsException e) {
             System.err.println("airlock: cannot create the audit folder " + auditFolder + ": something that is not a folder is in the way");
             return 1;
@@ -104,14 +107,22 @@ final class ServeCommand implements Callable<Integer> {
             return 1;
         }
 
-        // Then what was just created, or was created by someone else in the meantime.
-        decisionsFound = permissions.check(decisionsFolder, ItemKind.FOLDER, configOwner);
-        auditFound = permissions.check(auditFolder, ItemKind.FOLDER, configOwner);
-        if (PermissionChecks.anyRefused(decisionsFound, auditFound)) {
+        // Then what was just created, or was created by someone else in the meantime, and the
+        // audit files an earlier airlock left: they are written to, not replaced, so they keep
+        // whatever permissions they have.
+        requestsFound = permissions.checkCreated(requestsFolder, configOwner);
+        decisionsFound = permissions.checkCreated(decisionsFolder, configOwner);
+        auditFound = permissions.checkCreated(auditFolder, configOwner);
+        Finding[] auditFiles = {
+            permissions.checkIfThere(auditFolder.resolve(AuditLog.FILE_NAME), configOwner),
+            permissions.checkIfThere(auditFolder.resolve(AuditLog.LOCK_NAME), configOwner),
+        };
+        if (PermissionChecks.anyRefused(requestsFound, decisionsFound, auditFound)
+                || PermissionChecks.anyRefused(auditFiles)) {
             return 2;
         }
-        PermissionChecks.Serve found =
-                new PermissionChecks.Serve(configFound, policyFound, lockfileFound, decisionsFound, auditFound);
+        PermissionChecks.Serve found = new PermissionChecks.Serve(configFound, policyFound, lockfileFound,
+                requestsFound, decisionsFound, auditFound);
         found.lines().forEach(System.err::println);
 
         // The audit log is opened by AirlockProxy.start, after the startup checks and before any

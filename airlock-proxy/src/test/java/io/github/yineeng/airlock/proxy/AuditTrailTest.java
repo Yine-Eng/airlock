@@ -84,7 +84,7 @@ class AuditTrailTest {
     void setUp() throws IOException {
         folder = dir.resolve("airlock.audit");
         logFile = folder.resolve(AuditLog.FILE_NAME);
-        approvals = ApprovalDesk.open(dir.resolve("airlock.approvals"), ApprovalSettings.DEFAULTS, w -> { });
+        approvals = ApprovalDesk.open(dir.resolve("airlock.approvals"), ApprovalSettings.DEFAULTS, file -> List.of(), w -> { });
         Path policyFile = Files.writeString(dir.resolve("policy.yaml"), POLICY);
         Path lockfileFile = Files.writeString(dir.resolve("airlock.lock"), "{}");
         guardrails = new Guardrails(policyFile, Sha256.hex(Files.readAllBytes(policyFile)),

@@ -15,14 +15,14 @@ import java.util.List;
 import java.util.Set;
 
 /** Lets other users change a file or add to a folder: any user on Linux and macOS, Users on Windows. */
-final class OthersCanWrite {
+public final class OthersCanWrite {
 
-    static final boolean POSIX = FileSystems.getDefault().supportedFileAttributeViews().contains("posix");
+    public static final boolean POSIX = FileSystems.getDefault().supportedFileAttributeViews().contains("posix");
 
     private OthersCanWrite() {
     }
 
-    static void allow(Path path) throws IOException {
+    public static void allow(Path path) throws IOException {
         if (POSIX) {
             Set<PosixFilePermission> permissions = EnumSet.copyOf(Files.getPosixFilePermissions(path));
             permissions.add(PosixFilePermission.OTHERS_WRITE);

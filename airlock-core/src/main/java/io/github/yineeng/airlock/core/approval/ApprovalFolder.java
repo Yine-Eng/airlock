@@ -30,7 +30,7 @@ public final class ApprovalFolder {
     private final Clock clock;
 
     public ApprovalFolder(Path folder, Clock clock) {
-        this.requests = folder.resolve("requests");
+        this.requests = ApprovalDesk.requestsIn(folder);
         this.decisions = ApprovalDesk.decisionsIn(folder);
         this.clock = Objects.requireNonNull(clock, "clock");
     }

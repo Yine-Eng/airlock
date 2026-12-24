@@ -49,21 +49,22 @@ class AtomicFilesTest {
     }
 
     /**
-     * airlock and the person approving may be different users: a request file airlock writes, or a
-     * decision the person writes, must be as readable as any file that user creates. (A file from
-     * {@code Files.createTempFile} would be readable by its owner only.)
+     * airlock and the person approving may be different users: each must be able to read what the
+     * other wrote, and nobody else may change it. Replacing a file does not keep the old file's
+     * permissions, so a lockfile an older airlock left as 0666 becomes 0644 when it is written
+     * again. The umask cases are in {@link NewFilesTest}.
      */
     @Test
-    void filesGetTheSamePermissionsAsAnyFileTheUserCreates() throws IOException {
-        assumeTrue(FileSystems.getDefault().supportedFileAttributeViews().contains("posix"), "POSIX permissions");
-        Path plain = Files.writeString(dir.resolve("plain"), "x");
-        Path replaced = dir.resolve("replaced");
+    void onLinuxAndMacosFilesAre0644AndAReplacedFileDoesNotKeepItsOldMode() throws IOException {
+        assumeTrue(FileSystems.getDefault().supportedFileAttributeViews().contains("unix"), "Linux or macOS");
+        Path replaced = Files.writeString(dir.resolve("replaced"), "old");
+        Files.setAttribute(replaced, "unix:mode", 0666);
         AtomicFiles.writeString(replaced, "x");
         Path created = dir.resolve("created");
         AtomicFiles.writeNewString(created, "x");
 
-        assertThat(Files.getPosixFilePermissions(replaced)).isEqualTo(Files.getPosixFilePermissions(plain));
-        assertThat(Files.getPosixFilePermissions(created)).isEqualTo(Files.getPosixFilePermissions(plain));
+        assertThat(Files.getAttribute(replaced, "unix:mode")).isEqualTo(0100644);
+        assertThat(Files.getAttribute(created, "unix:mode")).isEqualTo(0100644);
     }
 
     private java.util.List<String> names() throws IOException {

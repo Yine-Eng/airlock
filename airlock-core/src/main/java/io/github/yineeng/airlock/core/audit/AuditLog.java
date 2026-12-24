@@ -6,14 +6,13 @@ import io.github.yineeng.airlock.core.audit.AuditEvent.Start;
 import io.github.yineeng.airlock.core.audit.AuditEvent.Stop;
 import io.github.yineeng.airlock.core.audit.AuditEvent.Torn;
 import io.github.yineeng.airlock.core.canonical.Sha256;
-import io.github.yineeng.airlock.core.io.Folders;
+import io.github.yineeng.airlock.core.io.NewFiles;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
-import java.nio.file.OpenOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.Clock;
@@ -179,7 +178,7 @@ public final class AuditLog {
             Duration lockTimeout, Disk disk) throws AuditWriteException {
         Objects.requireNonNull(start, "start");
         try {
-            Folders.create(folder);
+            NewFiles.createFolders(folder);
         } catch (IOException e) {
             throw AuditWriteException.broken("could not create the audit folder " + folder + ": " + describe(e), e);
         }
@@ -363,12 +362,12 @@ public final class AuditLog {
     }
 
     private AuditRecord writeLocked(AuditEvent event, boolean opening) throws AuditWriteException, IOException {
-        OpenOption[] options = opening
-                ? new OpenOption[] {StandardOpenOption.READ, StandardOpenOption.WRITE, StandardOpenOption.CREATE}
-                : new OpenOption[] {StandardOpenOption.READ, StandardOpenOption.WRITE};
+        if (opening) {
+            NewFiles.createFileIfMissing(file); // never with permissions others could write through
+        }
         FileChannel channel;
         try {
-            channel = FileChannel.open(file, options);
+            channel = FileChannel.open(file, StandardOpenOption.READ, StandardOpenOption.WRITE);
         } catch (NoSuchFileException e) {
             throw AuditWriteException.broken("the audit log " + file + " is gone: it was deleted or moved after"
                     + " this airlock wrote to it, and airlock does not begin a new log while it runs");

@@ -20,6 +20,8 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * airlock refuses guardrail files others could change: exit code 2, every reason on stderr, and
@@ -68,7 +70,8 @@ class PermissionE2ETest {
                         + dir.resolve("airlock.lock"))
                 .contains("airlock: warning: airlock can write to " + dir.resolve("airlock.approvals").resolve("decisions"))
                 .doesNotContain("unsafe permissions")
-                // the audit folder is meant to be airlock's to write
+                // the requests and audit folders are meant to be airlock's to write
+                .doesNotContain("can write to " + dir.resolve("airlock.approvals").resolve("requests"))
                 .doesNotContain("can write to " + dir.resolve("airlock.audit"));
     }
 
@@ -109,6 +112,38 @@ class PermissionE2ETest {
         assertThat(result.stderr).contains("airlock: unsafe permissions: " + decisions.toRealPath());
         assertThat(marker).doesNotExist();
         assertThat(dir.resolve("airlock.audit")).doesNotExist();
+    }
+
+    /** Item 3: a fake request in requests/ could get a person to approve something they never meant to. */
+    @Test
+    void aRequestsFolderOthersCanAddToStopsServe() throws Exception {
+        Path requests = Files.createDirectories(dir.resolve("airlock.approvals").resolve("requests"));
+        OthersCanWrite.allow(requests);
+
+        Result result = run("serve");
+
+        assertThat(result.exitCode).as(result.stderr).isEqualTo(2);
+        assertThat(result.stderr).contains("airlock: unsafe permissions: " + requests.toRealPath());
+        assertThat(marker).doesNotExist();
+        assertThat(dir.resolve("airlock.audit")).doesNotExist();
+    }
+
+    /**
+     * Item 2: airlock writes to the audit log and its lock file in place, so files an older airlock
+     * left that others can change are refused, not used.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"audit.jsonl", "audit.lock"})
+    void anAuditFileOthersCanChangeStopsServe(String name) throws Exception {
+        Path file = Files.createFile(Files.createDirectory(dir.resolve("airlock.audit")).resolve(name));
+        OthersCanWrite.allow(file);
+
+        Result result = run("serve");
+
+        assertThat(result.exitCode).as(result.stderr).isEqualTo(2);
+        assertThat(result.stderr).contains("airlock: unsafe permissions: " + file.toRealPath());
+        assertThat(marker).doesNotExist();
+        assertThat(file).isEmptyFile();
     }
 
     /**
