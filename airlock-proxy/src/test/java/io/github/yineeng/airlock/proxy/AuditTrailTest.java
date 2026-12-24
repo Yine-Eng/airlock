@@ -109,7 +109,9 @@ class AuditTrailTest {
         assertThat(written.guardrailsWritable()).containsExactly(Guardrail.CONFIG);
         assertThat(written.requestTtlSeconds()).isEqualTo(ApprovalSettings.DEFAULTS.requestTtl().toSeconds());
         assertThat(records().get(0).instance()).isEqualTo(approvals.instance());
-        assertThat(stderr).contains(AuditSink.startupLine(guardrails, approvals), "airlock: audit log " + logFile);
+        // The head after the start record, so there is an anchor even if airlock is killed later.
+        assertThat(stderr).contains(AuditSink.startupLine(guardrails, approvals), "airlock: audit log " + logFile
+                + " starts this run at 1:" + records().get(0).hash());
     }
 
     @Test

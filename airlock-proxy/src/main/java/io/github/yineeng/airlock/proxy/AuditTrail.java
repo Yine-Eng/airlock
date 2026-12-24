@@ -138,7 +138,9 @@ public final class AuditTrail implements AuditSink {
             log = opened;
         }
         stderr.accept(startupLine);
-        log("audit log " + opened.file());
+        // The head right after the start record: an anchor for 'airlock verify --expect-head' even if
+        // this airlock is killed before it can write its stop record.
+        log("audit log " + opened.file() + " starts this run at " + head(opened.startRecord()));
     }
 
     @Override

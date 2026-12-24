@@ -18,7 +18,6 @@ import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.HashMap;
 import java.util.HexFormat;
@@ -276,9 +275,16 @@ public final class AuditVerifier {
                 problem = "the log has no records";
             }
             // From an unknown version on, a missing result or stop may well be in the unchecked part.
-            List<String> notes = unknown == null && outcome != Outcome.DAMAGED ? notes() : List.of();
+            boolean noted = unknown == null && outcome != Outcome.DAMAGED;
+            List<AuditReport.OpenCall> openCalls = noted ? waiting.values().stream()
+                    .map(call -> new AuditReport.OpenCall(call.seq(), call.ref(), call.tool(), call.instance(),
+                            stopped.containsKey(call.instance())))
+                    .toList() : List.of();
+            List<AuditReport.OpenRun> openRuns = noted ? running.entrySet().stream()
+                    .map(run -> new AuditReport.OpenRun(run.getKey(), run.getValue()))
+                    .toList() : List.of();
             return new AuditReport(outcome == null ? Outcome.INTACT : outcome, problem, records, starts, stops,
-                    sealed, head, notes);
+                    sealed, head, openCalls, openRuns);
         }
 
         /**
@@ -517,21 +523,6 @@ public final class AuditVerifier {
             }
             waiting.remove(d);
             resulted.set(index(d));
-        }
-
-        private List<String> notes() {
-            List<String> notes = new ArrayList<>();
-            for (Call call : waiting.values()) {
-                notes.add(stopped.containsKey(call.instance())
-                        ? "the call decided in record " + call.seq() + " (ref " + call.ref() + ", tool " + call.tool()
-                                + ") was forwarded but has no result record"
-                        : "the call decided in record " + call.seq() + " (ref " + call.ref() + ", tool " + call.tool()
-                                + ") has no result yet: it may still be running, or airlock " + call.instance()
-                                + " stopped without a stop record");
-            }
-            running.forEach((instance, seq) -> notes.add("airlock " + instance + " started in record " + seq
-                    + " and has no stop record: it is still running, or it was killed or crashed"));
-            return notes;
         }
 
         private void fail(String what) {

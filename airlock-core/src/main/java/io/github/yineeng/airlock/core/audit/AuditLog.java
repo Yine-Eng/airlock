@@ -134,6 +134,7 @@ public final class AuditLog {
     private final Disk disk;
     private final ExecutorService writer;
     private final AtomicBoolean stopped = new AtomicBoolean();
+    private AuditRecord startRecord;
 
     // Used only on the writer thread.
     private Written mine;
@@ -183,12 +184,17 @@ public final class AuditLog {
         }
         AuditLog log = new AuditLog(folder, instance, notices, clock, lockTimeout, disk);
         try {
-            log.submit(start, true);
+            log.startRecord = log.submit(start, true);
         } catch (AuditWriteException | RuntimeException e) {
             log.writer.shutdown();
             throw e;
         }
         return log;
+    }
+
+    /** The start record this airlock wrote when it opened the log. */
+    public AuditRecord startRecord() {
+        return startRecord;
     }
 
     /** The log file. */

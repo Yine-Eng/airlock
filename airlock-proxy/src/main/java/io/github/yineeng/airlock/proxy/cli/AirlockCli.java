@@ -20,7 +20,7 @@ import picocli.CommandLine.Command;
         version = "airlock 0.1.0-SNAPSHOT",
         description = "A guardrail proxy for AI agent tool calls over MCP.",
         subcommands = {ServeCommand.class, LockCommand.class, PendingCommand.class, DecisionCommand.Approve.class,
-            DecisionCommand.Reject.class, CommandLine.HelpCommand.class})
+            DecisionCommand.Reject.class, VerifyCommand.class, CommandLine.HelpCommand.class})
 public final class AirlockCli {
 
     public static void main(String[] args) {
@@ -60,6 +60,9 @@ public final class AirlockCli {
                 }
                 if (type == DecisionCommand.Approve.class) {
                     return type.cast(new DecisionCommand.Approve(io));
+                }
+                if (type == VerifyCommand.class) {
+                    return type.cast(new VerifyCommand(io));
                 }
                 if (type == DecisionCommand.Reject.class) {
                     return type.cast(new DecisionCommand.Reject(io));

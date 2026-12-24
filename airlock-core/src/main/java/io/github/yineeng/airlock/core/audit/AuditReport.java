@@ -1,6 +1,7 @@
 package io.github.yineeng.airlock.core.audit;
 
 import io.github.yineeng.airlock.core.io.LogText;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
@@ -15,10 +16,11 @@ import java.util.Objects;
  * @param stops how many stop records
  * @param sealed how many half-written lines were sealed by torn records
  * @param head the last record checked, or null if there was none
- * @param notes things worth knowing that are not damage, such as a call with no result yet
+ * @param openCalls forwarded calls with no result record, oldest first: not damage
+ * @param openRuns airlock runs with no stop record, oldest first: not damage
  */
 public record AuditReport(Outcome outcome, String problem, long records, long starts, long stops, long sealed,
-        AuditHead head, List<String> notes) {
+        AuditHead head, List<OpenCall> openCalls, List<OpenRun> openRuns) {
 
     /** The verdict on a log. */
     public enum Outcome {
@@ -40,12 +42,64 @@ public record AuditReport(Outcome outcome, String problem, long records, long st
         NO_RECORDS
     }
 
+    /**
+     * A forwarded call with no result record.
+     *
+     * @param decisionSeq the seq of the decision that let it through
+     * @param runStopped whether its airlock stopped cleanly since; if not, the call may still be running
+     */
+    public record OpenCall(long decisionSeq, String ref, String tool, String instance, boolean runStopped) {
+
+        public OpenCall {
+            ref = LogText.oneLine(ref);
+            tool = LogText.oneLine(tool);
+            instance = LogText.oneLine(instance);
+        }
+
+        /** The call as one sentence. */
+        public String note() {
+            return runStopped
+                    ? "the call decided in record " + decisionSeq + " (ref " + ref + ", tool " + tool
+                            + ") was forwarded but has no result record"
+                    : "the call decided in record " + decisionSeq + " (ref " + ref + ", tool " + tool
+                            + ") has no result yet: it may still be running, or airlock " + instance
+                            + " stopped without a stop record";
+        }
+    }
+
+    /**
+     * An airlock run with no stop record: still running, or killed or crashed.
+     *
+     * @param startSeq the seq of its start record
+     */
+    public record OpenRun(String instance, long startSeq) {
+
+        public OpenRun {
+            instance = LogText.oneLine(instance);
+        }
+
+        /** The run as one sentence. */
+        public String note() {
+            return "airlock " + instance + " started in record " + startSeq
+                    + " and has no stop record: it is still running, or it was killed or crashed";
+        }
+    }
+
     public AuditReport {
         Objects.requireNonNull(outcome, "outcome");
         if ((problem == null) != (outcome == Outcome.INTACT)) {
             throw new IllegalArgumentException("problem: given exactly when the log is not intact");
         }
         problem = problem == null ? null : LogText.oneLine(problem);
-        notes = notes.stream().map(LogText::oneLine).toList();
+        openCalls = List.copyOf(openCalls);
+        openRuns = List.copyOf(openRuns);
+    }
+
+    /** Every open call, then every open run, each as one sentence. */
+    public List<String> notes() {
+        List<String> notes = new ArrayList<>();
+        openCalls.forEach(call -> notes.add(call.note()));
+        openRuns.forEach(run -> notes.add(run.note()));
+        return notes;
     }
 }
