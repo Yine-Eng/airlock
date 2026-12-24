@@ -8,6 +8,7 @@ import io.github.yineeng.airlock.core.policy.PolicyToolCheck;
 import io.github.yineeng.airlock.proxy.AirlockConfig;
 import io.github.yineeng.airlock.proxy.ConfigLoader;
 import io.github.yineeng.airlock.proxy.UpstreamConnections;
+import io.github.yineeng.airlock.proxy.UpstreamException;
 import io.github.yineeng.airlock.proxy.UpstreamTools;
 import java.io.IOException;
 import java.io.PrintStream;
@@ -55,7 +56,7 @@ final class LockCommand implements Callable<Integer> {
         UpstreamConnections connected;
         try {
             connected = UpstreamConnections.connect(cfg.upstreams(), upstreamTimeout);
-        } catch (IllegalStateException e) {
+        } catch (UpstreamException e) {
             System.err.println("airlock: " + e.getMessage());
             return 1;
         }
@@ -89,6 +90,10 @@ final class LockCommand implements Callable<Integer> {
             System.err.println("airlock: " + e.getMessage());
             System.err.println("airlock: the lockfile was not written");
             return 2;
+        } catch (UpstreamException e) {
+            System.err.println("airlock: " + e.getMessage());
+            System.err.println("airlock: the lockfile was not written");
+            return 1;
         } catch (IOException e) {
             System.err.println("airlock: cannot write " + lockPath + ": " + e.getMessage());
             return 1;

@@ -9,10 +9,10 @@ approval), bind approvals to the exact arguments, forward allowed calls unchange
 hash-chained audit record.
 
 **Status: work in progress, v0.1 in development.** The pass-through proxy (M0), the policy engine
-(M1) and human approval (M2) are in place. Every tool call is checked against a policy and is
-forwarded, refused, or held until a person approves it, and upstream tool definitions are pinned in
-a lockfile. The hash-chained audit log (M3) is not implemented yet: decisions are recorded as lines
-on stderr. What airlock protects against, and what it does not yet, is in
+(M1), human approval (M2) and the audit log (M3) are in place. Every tool call is checked against a
+policy and is forwarded, refused, or held until a person approves it; upstream tool definitions are
+pinned in a lockfile; and every decision is written to a hash-chained audit log before anything is
+forwarded. What airlock protects against, and what it does not yet, is in
 [docs/security.md](docs/security.md).
 
 ## Build
@@ -61,8 +61,9 @@ Three files work together. The example set is in [examples/](examples):
 | `policy.yaml` | you | which tool calls are allowed, need approval, or are denied |
 | `airlock.lock` | `airlock lock` | the exact tool definitions you approved |
 
-airlock also creates an approvals folder next to the config (`airlock.approvals/` for
-`airlock.yaml`), where calls wait for a decision; see [Human approvals](#human-approvals).
+airlock also creates two folders next to the config: `airlock.approvals/` (for `airlock.yaml`),
+where calls wait for a decision, and `airlock.audit/`, which holds the audit log. See
+[Human approvals](#human-approvals) and [The audit log](#the-audit-log).
 
 ### Policy
 
@@ -208,6 +209,43 @@ are forgotten and the agent's next call is held anew, under a new reference. The
 stay until they expire, so `pending` still lists them, with the old process id; deciding on them
 has no effect.
 
+## The audit log
+
+Every decision is written to `airlock.audit/audit.jsonl` and forced to disk before the call is
+forwarded; then its result is written too. If a decision cannot be written, the call is not made,
+and the agent is told so with a reference. A record holds the call's fingerprint, never its
+arguments. Each line holds the SHA-256 of the line before it, so a record that is changed, removed,
+moved or inserted breaks the chain. Several airlock processes started from one config share one
+log. The format and its rules are in [ADR 0013](docs/adr/0013-hash-chained-audit-log.md).
+
+Check it:
+
+```sh
+java -jar airlock-proxy/target/airlock-proxy.jar verify --config examples/airlock.yaml
+```
+
+```
+airlock: the audit log .../airlock.audit/audit.jsonl is intact: 8 records, 2 starts, 2 stops
+airlock: head 8:ea3aef60... (save it; pass it as --expect-head next time to find a log cut at the end or rewritten)
+```
+
+The exit code is 0 if the log is intact, 1 if it is damaged, and 2 if it could not be checked in
+full (no log or no records, a half-written last line, or records from a newer airlock). `verify`
+only reads, so it can run while airlock is writing, and as a user who can only read the folder.
+`--folder <dir>` checks an audit folder directly, such as a copy.
+
+**Save the head.** Alone, a log that was cut at the end or rewritten from the start still checks out
+as intact. A head saved earlier catches both: `verify --expect-head <seq>:<sha256>` fails unless the
+log still holds that record, unchanged. airlock prints a head on stderr when it starts
+(`starts this run at ...`) and when it stops (`ends at ...`), and `verify` prints the latest. Keep
+heads where airlock's user cannot write, such as another machine.
+
+A run with no stop record was killed or crashed, or is still running; a forwarded call with no
+result was still running, or its airlock was killed. These are notes, not damage: a client that
+ends airlock by killing it, as most do on Windows, leaves no stop record. If the log is damaged,
+[ADR 0013](docs/adr/0013-hash-chained-audit-log.md#recovering-by-hand) says how to keep it as
+evidence and start a new one. Never delete `audit.lock` while airlock runs.
+
 ## Running airlock safely
 
 An approval is a file in `airlock.approvals/decisions/`. airlock only reads that folder; it never
@@ -228,11 +266,19 @@ the commands above, is fine for trying it out, not for protecting anything.
 
 ### Docker
 
-The image runs airlock as the user `airlock`, which cannot write `decisions/`:
+The image runs airlock as the user `airlock`, which cannot write `decisions/`. Keep the audit log
+in a named volume, so it outlives the container:
 
 ```sh
 docker build -t airlock:dev .
-docker run -i --rm --name airlock airlock:dev
+docker run -i --rm --name airlock -v airlock-audit:/app/examples/airlock.audit airlock:dev
+```
+
+Check the log from the volume at any time, even after the container is gone. Mounting it read-only
+shows that `verify` changes nothing:
+
+```sh
+docker run --rm -v airlock-audit:/app/examples/airlock.audit:ro airlock:dev verify --config examples/airlock.yaml
 ```
 
 Decide from outside the container, as root:
@@ -243,8 +289,9 @@ docker exec -it -u root airlock java -jar /app/airlock-proxy.jar approve --confi
 ```
 
 `--name airlock` gives the container a name to use here; a client that starts several sessions
-needs a different name for each. The approvals folder is inside the container and goes away with
-it, as do the calls it held.
+needs a different name for each. Sessions can share the `airlock-audit` volume: they write one log
+between them. The approvals folder is inside the container and goes away with it, as do the calls
+it held. Without the volume, the audit log goes away with the container too.
 
 ### Without Docker
 
@@ -253,14 +300,25 @@ Run airlock as its own user, and let only you write `decisions/`. On Linux, with
 
 ```sh
 sudo useradd --system airlock
-sudo mkdir -p /srv/airlock/airlock.approvals/requests /srv/airlock/airlock.approvals/decisions
+sudo mkdir -p /srv/airlock/airlock.approvals/requests /srv/airlock/airlock.approvals/decisions \
+    /srv/airlock/airlock.audit
 sudo chown airlock /srv/airlock/airlock.approvals/requests    # airlock writes requests
 sudo chown "$USER" /srv/airlock/airlock.approvals/decisions   # only you write decisions
+sudo chown airlock /srv/airlock/airlock.audit                 # airlock writes the audit log
 ```
+
+`/srv/airlock` itself stays owned by root, so airlock cannot create anything else there: it writes
+only held calls and the audit log. Put `airlock.yaml`, `policy.yaml` and `airlock.lock` in
+`/srv/airlock`, owned by you or root, so airlock can read them but not change them.
 
 Your MCP client then starts airlock as that user, for example
 `sudo -u airlock java -jar airlock-proxy.jar serve --config /srv/airlock/airlock.yaml`, and you
-decide as yourself. The startup line should say `decisionsWritable=false`.
+decide as yourself. The startup line should say `decisionsWritable=false`. Check the audit log as
+yourself; reading is all `verify` needs:
+
+```sh
+java -jar airlock-proxy.jar verify --config /srv/airlock/airlock.yaml
+```
 
 ## Layout
 

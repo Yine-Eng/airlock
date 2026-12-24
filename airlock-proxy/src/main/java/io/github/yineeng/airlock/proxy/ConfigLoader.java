@@ -1,5 +1,6 @@
 package io.github.yineeng.airlock.proxy;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
@@ -32,18 +33,45 @@ public final class ConfigLoader {
     private ConfigLoader() {
     }
 
+    /**
+     * A config file as read at startup: the config, and the file it was parsed from with the
+     * SHA-256 of exactly the bytes that were parsed.
+     */
+    public record Loaded(AirlockConfig config, FileSnapshot file) {
+    }
+
+    /** Reads and validates a config file. */
     public static AirlockConfig load(Path path) {
+        return read(path).config();
+    }
+
+    /**
+     * Reads a config file once, then parses those same bytes, so the fingerprint in the audit log
+     * is the fingerprint of the config in force even if the file changes a moment later.
+     */
+    public static Loaded read(Path path) {
         if (!Files.isRegularFile(path)) {
             throw new ConfigException("config file not found: " + path);
         }
+        FileSnapshot file;
+        try {
+            file = FileSnapshot.read(path);
+        } catch (IOException e) {
+            throw new ConfigException("cannot read " + path + ": " + e.getMessage(), e);
+        }
+        return parse(file);
+    }
+
+    /** Parses and validates a config file as it was read, without reading it again. */
+    static Loaded parse(FileSnapshot file) {
         AirlockConfig config;
         try {
-            config = YAML.readValue(path.toFile(), AirlockConfig.class);
+            config = YAML.readValue(file.text(), AirlockConfig.class);
         } catch (JacksonException e) {
-            throw new ConfigException("cannot parse " + path + ": " + e.getOriginalMessage(), e);
+            throw new ConfigException("cannot parse " + file.path() + ": " + e.getOriginalMessage(), e);
         }
         validate(config);
-        return withPolicyResolved(config, path);
+        return new Loaded(withPolicyResolved(config, file.path()), file);
     }
 
     /**
@@ -111,6 +139,14 @@ public final class ConfigLoader {
      */
     public static Path approvalsFor(Path configFile) {
         return sibling(configFile, ".approvals");
+    }
+
+    /**
+     * The audit folder that belongs to a config file: same directory, same base name,
+     * {@code .audit} extension, e.g. {@code deploy/airlock.audit} for {@code deploy/airlock.yaml}.
+     */
+    public static Path auditFor(Path configFile) {
+        return sibling(configFile, ".audit");
     }
 
     /** The config file's path with its extension replaced; never the config file itself. */

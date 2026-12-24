@@ -1,6 +1,7 @@
 package io.github.yineeng.airlock.proxy;
 
 import io.github.yineeng.airlock.core.approval.ApprovalDesk;
+import io.github.yineeng.airlock.core.audit.AuditEvent.ResultOutcome;
 import io.github.yineeng.airlock.core.canonical.CanonicalJsonException;
 import io.github.yineeng.airlock.core.io.LogText;
 import io.github.yineeng.airlock.core.lock.ToolLockfile;
@@ -18,6 +19,7 @@ import io.modelcontextprotocol.json.jackson3.JacksonMcpJsonMapper;
 import io.modelcontextprotocol.server.McpServer;
 import io.modelcontextprotocol.server.McpSyncServer;
 import io.modelcontextprotocol.server.transport.StdioServerTransportProvider;
+import io.modelcontextprotocol.spec.McpError;
 import io.modelcontextprotocol.spec.McpSchema;
 import io.modelcontextprotocol.spec.McpSchema.CallToolRequest;
 import io.modelcontextprotocol.spec.McpSchema.CallToolResult;
@@ -42,6 +44,9 @@ import tools.jackson.databind.DeserializationFeature;
  */
 public final class AirlockProxy {
 
+    /** airlock's version, as the MCP server info and the audit log's start record give it. */
+    public static final String VERSION = "0.1.0";
+
     /** What the agent sees when a call is denied. It says nothing about which rule or limit applied. */
     static final String DENIED_MESSAGE = "airlock blocked this call because the policy does not allow it. Reference: %s";
 
@@ -58,6 +63,13 @@ public final class AirlockProxy {
     /** What the agent sees when too many calls are already waiting for a person. */
     static final String FULL_MESSAGE = "airlock did not make this call because it needs human approval and too many "
             + "calls are already waiting for one. Reference: %s";
+
+    /**
+     * What the agent sees when the call's decision could not be written to the audit log. Why is
+     * on airlock's stderr; the agent learns only that the call was not made.
+     */
+    static final String UNRECORDED_MESSAGE = "airlock did not make this call because it could not record it in"
+            + " its audit log. Reference: %s";
 
     private static final SecureRandom RANDOM = new SecureRandom();
 
@@ -98,9 +110,10 @@ public final class AirlockProxy {
      * @return the running server; close it to stop serving
      * @throws PolicyException if the policy names tools the lockfile does not approve, or fields
      *     those tools do not have, or checks a field in a way its schema rules out
+     * @throws AuditSink.NotRecorded if the start could not be recorded; nothing is served then
      */
     public static McpSyncServer start(UpstreamConnections upstreams, Guardrails guardrails, ApprovalDesk approvals,
-            AuditSink audit, InputStream in, OutputStream out) {
+            AuditSink audit, InputStream in, OutputStream out) throws AuditSink.NotRecorded {
         ToolLockfile lockfile = guardrails.lockfile();
         String lockName = guardrails.lockfileFile().getFileName().toString();
 
@@ -143,8 +156,8 @@ public final class AirlockProxy {
                     + " make that folder read-only to the user airlock runs as");
         }
 
-        // Record what is in force before the first call can arrive.
-        audit.startup(guardrails, approvals);
+        // Record what is in force before the first call can arrive. If that fails, nothing is served.
+        audit.start();
 
         // Every inbound line is checked before the SDK reads it, and airlock's error replies share
         // stdout with the SDK's replies without ever splitting one.
@@ -153,7 +166,7 @@ public final class AirlockProxy {
                 AirlockProxy::log);
 
         var server = McpServer.sync(new StdioServerTransportProvider(exactNumbersMapper(), checked, replies))
-                .serverInfo("airlock", "0.1.0")
+                .serverInfo("airlock", VERSION)
                 .capabilities(McpSchema.ServerCapabilities.builder().tools(false).build())
                 // The SDK would otherwise check arguments against the advertised schema and answer
                 // with its own error text. The policy engine is the gate: it denies wrong types
@@ -264,9 +277,14 @@ public final class AirlockProxy {
             }
         }
 
-        // 4. Record the decision before anything is forwarded. If this throws, nothing is sent
-        //    (an approval already used up by step 3 is then spent: the person approves again).
-        audit.decision(ref, route, evaluation, fingerprint, approval);
+        // 4. Record the decision before anything is forwarded. If it is not recorded, nothing is
+        //    sent (an approval already used up by step 3 is then spent: the person approves again).
+        long decisionRecord;
+        try {
+            decisionRecord = audit.decision(ref, route, evaluation, fingerprint, approval);
+        } catch (AuditSink.NotRecorded e) {
+            return errorResult(UNRECORDED_MESSAGE.formatted(ref));
+        }
 
         switch (evaluation.decision()) {
             case DENY:
@@ -289,15 +307,22 @@ public final class AirlockProxy {
                 throw new IllegalStateException("unhandled decision " + evaluation.decision());
         }
 
-        // 5. Forward the checked copy, then record the outcome.
+        // 5. Forward the checked copy, then record how it ended. An McpError is the upstream's
+        //    own error answer; any other exception (a timeout, a lost connection) means no answer
+        //    came, so whether the call ran is unknown.
         long started = System.nanoTime();
-        boolean failed = true;
+        ResultOutcome outcome = ResultOutcome.UNKNOWN;
         try {
             CallToolResult result = upstreams.call(route.serverId(), route.upstreamName(), call.arguments());
-            failed = Boolean.TRUE.equals(result.isError());
+            outcome = Boolean.TRUE.equals(result.isError()) ? ResultOutcome.ERROR : ResultOutcome.OK;
             return result;
+        } catch (McpError e) {
+            if (e.getJsonRpcError() != null) {
+                outcome = ResultOutcome.ERROR;
+            }
+            throw e;
         } finally {
-            audit.result(ref, route, failed, (System.nanoTime() - started) / 1_000_000);
+            audit.result(decisionRecord, outcome, (System.nanoTime() - started) / 1_000_000);
         }
     }
 

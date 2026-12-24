@@ -17,8 +17,11 @@ COPY examples/ examples/
 # owned by root, so nothing running as airlock (an upstream tool included) can approve a call.
 # Decide from outside the container as root: docker exec -it -u root <container> java -jar
 # /app/airlock-proxy.jar approve --config examples/airlock.yaml <ref> (see the README).
-RUN mkdir -p examples/airlock.approvals/requests examples/airlock.approvals/decisions \
-    && chown airlock examples/airlock.approvals/requests
+# Audit log: airlock writes examples/airlock.audit/. Mount a named volume there to keep the log
+# after the container is gone; a new volume takes this folder's owner, so airlock can write it.
+RUN mkdir -p examples/airlock.approvals/requests examples/airlock.approvals/decisions examples/airlock.audit \
+    && chown airlock examples/airlock.approvals/requests examples/airlock.audit
+VOLUME /app/examples/airlock.audit
 USER airlock
 # stdio transport: run with `docker run -i` so the client can write to stdin.
 ENTRYPOINT ["java", "-jar", "/app/airlock-proxy.jar"]

@@ -21,4 +21,22 @@
       <artifactId>jackson-dataformat-yaml</artifactId>
     </dependency>
   </dependencies>
+
+  <build>
+    <plugins>
+      <!-- Publishes the test fixtures (such as SmallDisk, a disk that fills up) so the proxy's
+           tests can run the real audit log through the real proxy. -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-jar-plugin</artifactId>
+        <executions>
+          <execution>
+            <goals>
+              <goal>test-jar</goal>
+            </goals>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
+  </build>
 </project>

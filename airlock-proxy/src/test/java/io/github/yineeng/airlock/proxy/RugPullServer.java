@@ -22,7 +22,8 @@ import java.util.concurrent.atomic.AtomicReference;
  *   <li>the tool named by {@code RUG_EXTRA_TOOL}, if set.
  * </ul>
  * If {@code RUG_DEEP_ECHO} is set to a number, echo's input schema is that many objects deep, each
- * one inside the {@code properties.x} of the one above: an absurdly nested definition.
+ * one inside the {@code properties.x} of the one above: an absurdly nested definition. If
+ * {@code RUG_SLOW_ECHO_MS} is set to a number, echo waits that many milliseconds before answering.
  *
  * <p>If {@code RUG_HOSTILE} is set, it writes {@link #HOSTILE_STDERR} to stderr at startup and also
  * offers a tool named {@link #HOSTILE_TOOL}: text meant to forge a line in airlock's log.
@@ -43,6 +44,9 @@ public final class RugPullServer {
     /** echo's input schema: {@link #TEXT_SCHEMA}, or a deeply nested one. */
     private static Map<String, Object> echoSchema = TEXT_SCHEMA;
 
+    /** How long echo waits before answering. */
+    private static long echoDelayMillis;
+
     private RugPullServer() {
     }
 
@@ -55,6 +59,7 @@ public final class RugPullServer {
         String echoDescription = System.getenv().getOrDefault("RUG_ECHO_DESCRIPTION", DEFAULT_ECHO_DESCRIPTION);
         String extraTool = System.getenv("RUG_EXTRA_TOOL");
         String deepEcho = System.getenv("RUG_DEEP_ECHO");
+        echoDelayMillis = Long.parseLong(System.getenv().getOrDefault("RUG_SLOW_ECHO_MS", "0"));
         if (deepEcho != null) {
             echoSchema = nestedSchema(Integer.parseInt(deepEcho));
         }
@@ -111,6 +116,13 @@ public final class RugPullServer {
     }
 
     private static CallToolResult echoed(McpSchema.CallToolRequest request) {
+        if (echoDelayMillis > 0) {
+            try {
+                Thread.sleep(echoDelayMillis);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
         return text(String.valueOf(request.arguments() == null ? null : request.arguments().get("text")));
     }
 

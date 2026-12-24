@@ -2,14 +2,14 @@ package io.github.yineeng.airlock.proxy;
 
 import io.github.yineeng.airlock.core.approval.ApprovalDesk;
 import io.github.yineeng.airlock.core.approval.ApprovalSettings;
+import io.github.yineeng.airlock.core.audit.AuditEvent.ResultOutcome;
 import io.github.yineeng.airlock.core.io.LogText;
 import io.github.yineeng.airlock.core.policy.CallFingerprint;
 import io.github.yineeng.airlock.core.policy.Evaluation;
 
 /**
- * Provisional seam for audit records. It is replaced in M3 by the hash-chained audit log in
- * airlock-core. The current implementation only writes a line to stderr; it is not durable and
- * not tamper-evident.
+ * Where airlock records what it does: {@link AuditTrail} in production, which writes the
+ * hash-chained audit log, and recorders in tests.
  *
  * <p>Records never contain argument values, only the fingerprint of the call. The reason names
  * rules and fields, which is why it goes here and not to the agent.
@@ -17,46 +17,51 @@ import io.github.yineeng.airlock.core.policy.Evaluation;
 public interface AuditSink {
 
     /**
-     * Recorded once, after the startup checks pass and before any call is served: which policy and
-     * lockfile are in force, by the fingerprint of their bytes, and where approvals are read from.
-     * If either file is swapped, the log shows from which start on.
+     * Recorded once, after the startup checks pass and before any call is served: which files are
+     * in force, by the fingerprint of their bytes, and how approvals work.
+     *
+     * @throws NotRecorded if it could not be recorded; airlock must then not serve
      */
-    void startup(Guardrails guardrails, ApprovalDesk approvals);
+    void start() throws NotRecorded;
 
     /**
-     * Recorded for every call before anything is forwarded. If recording fails, the call is not
-     * forwarded.
+     * Recorded for every call before anything is forwarded.
      *
      * @param ref the reference id that the agent also sees when the call is not allowed
      * @param fingerprint the call's fingerprint, or null if the call could not be fingerprinted
      * @param approval what became of a call that needs approval, or null for any other decision
+     * @return the decision's record number, which its result names
+     * @throws NotRecorded if it could not be recorded; the call must then not be forwarded
      */
-    void decision(String ref, ToolRegistry.RoutedTool tool, Evaluation evaluation, CallFingerprint fingerprint,
-            ApprovalDesk.Outcome approval);
+    long decision(String ref, ToolRegistry.RoutedTool tool, Evaluation evaluation, CallFingerprint fingerprint,
+            ApprovalDesk.Outcome approval) throws NotRecorded;
 
-    /** Recorded after the upstream responds or fails. */
-    void result(String ref, ToolRegistry.RoutedTool tool, boolean error, long latencyMillis);
+    /**
+     * Recorded after a forwarded call ends. Never throws: the call has run, so its result goes back
+     * to the agent whether or not it could be recorded.
+     *
+     * @param decisionRecord what {@link #decision} returned for the call
+     */
+    void result(long decisionRecord, ResultOutcome outcome, long latencyMillis);
 
-    /** Writes one line per event to stderr. stdout is reserved for JSON-RPC. */
-    static AuditSink stderr() {
-        return new AuditSink() {
-            @Override
-            public void startup(Guardrails guardrails, ApprovalDesk approvals) {
-                System.err.println(startupLine(guardrails, approvals));
-            }
+    /**
+     * Records that airlock stops. Calls still running are waited for briefly, then recorded with
+     * outcome {@link ResultOutcome#UNKNOWN}. Never throws; calling it again does nothing.
+     */
+    void stop();
 
-            @Override
-            public void decision(String ref, ToolRegistry.RoutedTool tool, Evaluation evaluation,
-                    CallFingerprint fingerprint, ApprovalDesk.Outcome approval) {
-                System.err.println(decisionLine(ref, tool, evaluation, fingerprint, approval));
-            }
+    /** A record that could not be written. The message says why, for airlock's own log. */
+    final class NotRecorded extends Exception {
 
-            @Override
-            public void result(String ref, ToolRegistry.RoutedTool tool, boolean error, long latencyMillis) {
-                System.err.printf("airlock: result ref=%s tool=%s error=%s latencyMs=%d%n",
-                        ref, tool.exposedName(), error, latencyMillis);
-            }
-        };
+        private static final long serialVersionUID = 1L;
+
+        public NotRecorded(String message) {
+            super(message);
+        }
+
+        public NotRecorded(String message, Throwable cause) {
+            super(message, cause);
+        }
     }
 
     /**

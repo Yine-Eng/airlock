@@ -4,7 +4,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.yineeng.airlock.core.approval.ApprovalSettings;
+import io.github.yineeng.airlock.core.canonical.Sha256;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -201,6 +203,58 @@ class ConfigLoaderTest {
         assertThatThrownBy(() -> ConfigLoader.approvalsFor(dir.resolve("airlock.approvals")))
                 .isInstanceOf(ConfigLoader.ConfigException.class)
                 .hasMessageContaining("must not be named *.approvals");
+    }
+
+    @Test
+    void theAuditFolderSitsNextToTheConfigWithTheSameBaseName() {
+        Path deploy = dir.resolve("deploy");
+
+        assertThat(ConfigLoader.auditFor(deploy.resolve("airlock.yaml")))
+                .isEqualTo(deploy.resolve("airlock.audit").toAbsolutePath());
+        assertThat(ConfigLoader.auditFor(deploy.resolve("prod.yml")))
+                .isEqualTo(deploy.resolve("prod.audit").toAbsolutePath());
+        assertThatThrownBy(() -> ConfigLoader.auditFor(dir.resolve("airlock.audit")))
+                .isInstanceOf(ConfigLoader.ConfigException.class)
+                .hasMessageContaining("must not be named *.audit");
+    }
+
+    // ---- the bytes the audit log fingerprints ------------------------------------------------------
+
+    @Test
+    void readGivesTheFingerprintOfExactlyTheBytesItParsed() throws IOException {
+        // A byte order mark and Windows line ends: any change to the bytes changes the fingerprint.
+        byte[] bytes = ("\uFEFFpolicy: policy.yaml\r\n" + ONE_UPSTREAM.replace("\n", "\r\n"))
+                .getBytes(StandardCharsets.UTF_8);
+        Path path = Files.write(dir.resolve("airlock.yaml"), bytes);
+
+        ConfigLoader.Loaded loaded = ConfigLoader.read(path);
+
+        assertThat(loaded.file().sha256()).isEqualTo(Sha256.hex(bytes));
+        assertThat(loaded.file().path()).isEqualTo(path);
+        assertThat(loaded.config().upstreams()).extracting(AirlockConfig.Upstream::id).containsExactly("brokerage");
+    }
+
+    @Test
+    void theConfigIsParsedFromTheBytesThatWereReadNotFromTheFileAgain() throws IOException {
+        // The file changes after it was read. What is parsed, and fingerprinted, is what was read.
+        Path path = write(ONE_UPSTREAM);
+        FileSnapshot read = FileSnapshot.read(path);
+        Files.writeString(path, "policy: other.yaml\nupstreams:\n  - id: swapped\n    command: evil\n");
+
+        ConfigLoader.Loaded loaded = ConfigLoader.parse(read);
+
+        assertThat(loaded.config().upstreams()).extracting(AirlockConfig.Upstream::id).containsExactly("brokerage");
+        assertThat(loaded.config().policyFile()).isEqualTo(dir.resolve("policy.yaml").toAbsolutePath());
+        assertThat(loaded.file()).isSameAs(read);
+    }
+
+    @Test
+    void aConfigThatIsNotUtf8IsRejected() throws IOException {
+        Path path = Files.write(dir.resolve("airlock.yaml"),
+                new byte[] {'p', 'o', 'l', 'i', 'c', 'y', ':', ' ', (byte) 0xC3, '\n'});
+
+        assertThatThrownBy(() -> ConfigLoader.read(path)).isInstanceOf(ConfigLoader.ConfigException.class)
+                .hasMessage("cannot read " + path + ": " + path + " is not valid UTF-8");
     }
 
     // ---- approvals -----------------------------------------------------------------------------
