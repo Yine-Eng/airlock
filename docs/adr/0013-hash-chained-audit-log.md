@@ -18,6 +18,20 @@ form of a JSON object, written as UTF-8. Every record has `version`, `seq` (coun
 `torn` and `stop`. Argument values are never stored; a call is recorded by its fingerprint. A line
 is read back only if it is byte for byte what airlock would write for the record it holds.
 
+**A permanent rule for every future format version.** Each record keeps a top-level `seq` and
+`prev` with exactly this meaning, and a `torn` record keeps its top-level `type`, `offset`,
+`length` and `sha256`. That lets an older `airlock verify` check the whole chain of a newer log:
+it stops reading what records say at the first record of an unknown version, but still checks
+`seq` and `prev` on every line to the end of the file. A line whose `seq` or `prev` is missing,
+unreadable (a key given twice included) or wrong is damage. So marking an edited record as a
+newer version hides nothing: the next line's `prev` still has to match its bytes. Only a chain
+intact to the end is reported as "not supported".
+
+**What makes a record possible.** An airlock instance starts once. Its decisions, results and
+stop come after its start and before its stop; anything else is damage. The one exception is a
+`torn` record, which a starting airlock writes just before its own start record, so that start
+must follow it at once. A log with no records is reported as having none, not as intact.
+
 **Writing.** All file and lock work happens on one writer thread per log, so an interrupt can
 neither lose a record nor break the log. A record may wait 5 seconds in all, behind other records
 and for the lock; one still queued when its time runs out is never written. Under the lock in

@@ -32,10 +32,12 @@ public record AuditReport(Outcome outcome, String problem, long records, long st
          */
         UNFINISHED,
         /**
-         * The chain is whole up to a record of a format version this airlock cannot read. That
-         * record and everything after it are unchecked.
+         * The chain is whole to the end, but from a record of a format version this airlock cannot
+         * read on, what the records say was not checked.
          */
-        UNSUPPORTED
+        UNSUPPORTED,
+        /** The log has no records at all: nothing to check. */
+        NO_RECORDS
     }
 
     public AuditReport {

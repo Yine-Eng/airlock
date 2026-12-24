@@ -542,6 +542,127 @@ class AuditVerifierTest {
         }
     }
 
+    // ---- what airlock instances can have written ----------------------------------------------------
+
+    @Nested
+    class Instances {
+
+        private AuditReport with(List<Entry> entries) throws IOException {
+            write(chain(entries));
+            return verify();
+        }
+
+        @Test
+        void anEmptyLogHasNoRecordsWhichIsNotIntact() throws Exception {
+            Files.write(file, new byte[0]);
+
+            AuditReport report = verify();
+
+            assertThat(report.outcome()).isEqualTo(Outcome.NO_RECORDS);
+            assertThat(report.problem()).isEqualTo("the log has no records");
+            assertThat(report.head()).isNull();
+            // Against a saved head, an emptied log is records cut from the end.
+            assertThat(verify(new AuditHead(3, "5d".repeat(32))).outcome()).isEqualTo(Outcome.DAMAGED);
+        }
+
+        @Test
+        void aRecordFromAnAirlockThatNeverStartedIsDamage() throws Exception {
+            for (AuditEvent event : List.of(allow("000000000001", "t"), new Stop())) {
+                AuditReport report = with(List.of(by(A, AuditLogChild.START), by(B, event)));
+
+                assertThat(report.outcome()).as(event.type()).isEqualTo(Outcome.DAMAGED);
+                assertThat(report.problem()).as(event.type()).endsWith(", record 2: airlock " + B + " has no start"
+                        + " record before it, so it could not have written this " + event.type() + " record");
+            }
+        }
+
+        @Test
+        void aLogThatDoesNotBeginWithAStartIsDamage() throws Exception {
+            AuditReport report = with(List.of(by(A, allow("000000000001", "t"))));
+
+            assertThat(report.problem()).isEqualTo("line 1 (byte 0), record 1: airlock " + A + " has no start record"
+                    + " before it, so it could not have written this decision record");
+        }
+
+        @Test
+        void aRecordFromAnAirlockThatAlreadyStoppedIsDamage() throws Exception {
+            List<Entry> stoppedWithACall = List.of(by(A, AuditLogChild.START), by(A, allow("000000000001", "t")),
+                    by(A, new Stop()));
+            for (AuditEvent late : List.of(deny("000000000002", "t"), result("000000000001", "t", 2), new Stop())) {
+                List<Entry> entries = new ArrayList<>(stoppedWithACall);
+                entries.add(by(A, late));
+
+                assertThat(with(entries).problem()).as(late.type()).endsWith(", record 4: airlock " + A
+                        + " stopped in record 3, so it could not have written this " + late.type() + " record");
+            }
+        }
+
+        @Test
+        void anAirlockStartsOnlyOnceEvenAfterItStopped() throws Exception {
+            AuditReport twice = with(List.of(by(A, AuditLogChild.START), by(A, AuditLogChild.START)));
+            AuditReport again = with(List.of(by(A, AuditLogChild.START), by(A, new Stop()), by(A, AuditLogChild.START)));
+
+            assertThat(twice.problem()).endsWith(", record 2: airlock " + A + " starts a second time (it started in"
+                    + " record 1)");
+            assertThat(again.problem()).endsWith(", record 3: airlock " + A + " starts a second time (it started in"
+                    + " record 1)");
+        }
+
+        @Test
+        void aTornRecordMayComeJustBeforeTheStartOfTheAirlockThatWroteIt() throws Exception {
+            // As a real writer does when it finds a half-written line on starting.
+            AuditLog.open(folder, A, AuditLogChild.START, notice -> { });
+            Files.write(file, text("{\"half"), StandardOpenOption.APPEND);
+            AuditLog.open(folder, B, AuditLogChild.START, notice -> { });
+
+            AuditReport report = verify();
+
+            assertThat(report.outcome()).as(report.problem()).isEqualTo(Outcome.INTACT);
+            assertThat(report.sealed()).isEqualTo(1);
+        }
+
+        /** A log with a half-written line sealed by B's torn record, then the given records. */
+        private AuditReport tornByBThen(List<Entry> before, List<Entry> after) throws IOException {
+            List<byte[]> lines = new ArrayList<>(chain(before));
+            byte[] fragment = text("{\"half");
+            long offset = lines.stream().mapToLong(line -> line.length + 1).sum();
+            AuditRecord torn = new AuditRecord(lines.size() + 1, ChainCheck.sha256(lines.get(lines.size() - 1)), TIME,
+                    B, new Torn(offset, fragment.length, ChainCheck.sha256(fragment)));
+            lines.add(fragment);
+            lines.add(torn.bytes());
+            String prev = torn.hash();
+            long seq = torn.seq();
+            for (Entry entry : after) {
+                AuditRecord record = new AuditRecord(++seq, prev, TIME, entry.instance(), entry.event());
+                lines.add(record.bytes());
+                prev = record.hash();
+            }
+            write(lines);
+            return verify();
+        }
+
+        @Test
+        void aTornRecordFromAnAirlockThatHasNotStartedMustBeFollowedByItsStart() throws Exception {
+            List<Entry> aRunning = List.of(by(A, AuditLogChild.START));
+
+            assertThat(tornByBThen(aRunning, List.of(by(B, AuditLogChild.START))).outcome()).isEqualTo(Outcome.INTACT);
+            assertThat(tornByBThen(aRunning, List.of(by(A, deny("000000000001", "t")))).problem())
+                    .endsWith(", record 3: the torn record before it came from airlock " + B + ", which had not"
+                            + " started, so the next record must be that airlock's start");
+            assertThat(tornByBThen(aRunning, List.of()).problem()).isEqualTo("the log ends in a torn record from"
+                    + " airlock " + B + ", which never started: a writer always follows such a torn record with its"
+                    + " start record");
+        }
+
+        @Test
+        void aTornRecordFromARunningAirlockIsFineButNotFromAStoppedOne() throws Exception {
+            assertThat(tornByBThen(List.of(by(B, AuditLogChild.START)), List.of(by(B, new Stop()))).outcome())
+                    .isEqualTo(Outcome.INTACT);
+            assertThat(tornByBThen(List.of(by(B, AuditLogChild.START), by(B, new Stop())), List.of()).problem())
+                    .endsWith(": airlock " + B + " stopped in record 2, so it could not have written this torn record");
+        }
+    }
+
     // ---- unknown format versions -------------------------------------------------------------------
 
     @Nested
@@ -566,9 +687,17 @@ class AuditVerifierTest {
 
             assertThat(report.outcome()).isEqualTo(Outcome.UNSUPPORTED);
             assertThat(report.problem()).isEqualTo("line 3 (byte " + (lines.get(0).length + lines.get(1).length + 2)
-                    + "): version 2 is not supported (this airlock reads version 1); it and everything after it"
-                    + " are unchecked");
-            assertThat(report.records()).isEqualTo(2);
+                    + "): version 2 is not supported (this airlock reads version 1); the chain was checked to the"
+                    + " end of the log, but what the records say was not checked from there on");
+            // The chain was followed to the end, so the head is the last record and can be pinned.
+            assertThat(report.records()).isEqualTo(4);
+            assertThat(report.head()).isEqualTo(headOf(lines, 4));
+            assertThat(verify(headOf(lines, 4)).outcome()).isEqualTo(Outcome.UNSUPPORTED);
+            assertThat(verify(new AuditHead(4, "5d".repeat(32))).outcome()).isEqualTo(Outcome.DAMAGED);
+            assertThat(verify(new AuditHead(5, "5d".repeat(32))).problem())
+                    .isEqualTo("the log ends at record 4, before the expected head 5: records were cut from the end");
+            // A call or airlock left open there may be closed in the unchecked part: no notes.
+            assertThat(report.notes()).isEmpty();
         }
 
         @Test
@@ -589,7 +718,9 @@ class AuditVerifierTest {
             AuditReport report = verify();
 
             assertThat(report.outcome()).isEqualTo(Outcome.DAMAGED);
-            assertThat(report.problem()).contains("its prev does not match the hash of the record before it");
+            assertThat(report.problem()).startsWith("line 3 (byte ")
+                    .endsWith(", record 3: prev does not match the hash of the record before it: a record was"
+                            + " changed, removed, added or moved");
         }
 
         @Test
@@ -602,7 +733,133 @@ class AuditVerifierTest {
             AuditReport report = verify();
 
             assertThat(report.outcome()).isEqualTo(Outcome.DAMAGED);
-            assertThat(report.problem()).startsWith("line 4 (byte ").contains(": prev does not match the hash of line 3");
+            assertThat(report.problem()).startsWith("line 4 (byte ")
+                    .contains(", record 4: prev does not match the hash of the record before it");
+        }
+
+        /** The session's lines with record 3 edited and marked version 2, as someone hiding the edit would. */
+        private List<byte[]> editedAndMarkedNewer() {
+            List<byte[]> lines = new ArrayList<>(chain(session()));
+            lines.set(2, text(text(lines.get(2)).replace("\"latency_ms\":12", "\"latency_ms\":13")
+                    .replace("\"version\":1", "\"version\":2")));
+            return lines;
+        }
+
+        @Test
+        void anEditHiddenByANewerVersionAndARemovedPrevOnTheNextLineIsDamage() throws Exception {
+            List<byte[]> lines = editedAndMarkedNewer();
+            String next = text(lines.get(3));
+            lines.set(3, text(next.replaceFirst("\"prev\":\"[0-9a-f]{64}\",", "")));
+            write(lines);
+
+            AuditReport report = verify();
+
+            assertThat(report.outcome()).isEqualTo(Outcome.DAMAGED);
+            assertThat(report.problem()).startsWith("line 4 (byte ").endsWith(" has no readable prev, which every"
+                    + " version of the record format keeps: the line was changed");
+        }
+
+        @Test
+        void anEditHiddenByANewerVersionAndAGarbledPrevOnTheNextLineIsDamage() throws Exception {
+            for (String garbled : List.of("\"prev\":\"garbage\",", "\"prev\":12,", "\"prev\":null,")) {
+                List<byte[]> lines = editedAndMarkedNewer();
+                lines.set(3, text(text(lines.get(3)).replaceFirst("\"prev\":\"[0-9a-f]{64}\",", garbled)));
+                write(lines);
+
+                AuditReport report = verify();
+
+                assertThat(report.outcome()).as(garbled).isEqualTo(Outcome.DAMAGED);
+                assertThat(report.problem()).as(garbled).startsWith("line 4 (byte ");
+            }
+        }
+
+        @Test
+        void anEditHiddenByANewerVersionAndAGarbledLineAfterItIsDamage() throws Exception {
+            List<byte[]> lines = editedAndMarkedNewer();
+            lines.set(3, text("this is not a record"));
+            write(lines);
+
+            assertThat(verify().problem()).startsWith("line 4 (byte ").endsWith(" has no readable seq, which every"
+                    + " version of the record format keeps: the line was changed");
+        }
+
+        @Test
+        void damageFarAfterANewerRecordIsStillFound() throws Exception {
+            List<byte[]> lines = new ArrayList<>(chain(session().subList(0, 2)));
+            byte[] newer = version2(3, ChainCheck.sha256(lines.get(1)));
+            lines.add(newer);
+            String prev = ChainCheck.sha256(newer);
+            for (long seq = 4; seq <= 8; seq++) {
+                byte[] line = version2(seq, prev);
+                lines.add(line);
+                prev = ChainCheck.sha256(line);
+            }
+            write(lines);
+            assertThat(verify().outcome()).isEqualTo(Outcome.UNSUPPORTED);
+
+            // Record 6 is removed: 7 follows 5.
+            lines.remove(5);
+            write(lines);
+
+            AuditReport report = verify();
+            assertThat(report.outcome()).isEqualTo(Outcome.DAMAGED);
+            assertThat(report.problem()).startsWith("line 6 (byte ").endsWith(" has seq 7 where 6 was expected: a"
+                    + " record was removed, added or moved");
+        }
+
+        @Test
+        void aLineWithTwoPrevsAfterANewerRecordCannotBeRead() throws Exception {
+            // Two readers could pick different prevs; airlock picks neither.
+            List<byte[]> lines = new ArrayList<>(chain(session().subList(0, 2)));
+            byte[] newer = version2(3, ChainCheck.sha256(lines.get(1)));
+            lines.add(newer);
+            lines.add(text("{\"prev\":\"" + "5d".repeat(32) + "\",\"prev\":\"" + ChainCheck.sha256(newer)
+                    + "\",\"seq\":4,\"version\":2}"));
+            write(lines);
+
+            assertThat(verify().problem()).startsWith("line 4 (byte ").contains(" has no readable seq");
+        }
+
+        @Test
+        void aHalfWrittenLineAfterANewerRecordIsStillSealedByItsBytes() throws Exception {
+            List<byte[]> lines = new ArrayList<>(chain(session().subList(0, 2)));
+            byte[] newer = version2(3, ChainCheck.sha256(lines.get(1)));
+            lines.add(newer);
+            byte[] fragment = text("{\"half\":");
+            long offset = lines.stream().mapToLong(line -> line.length + 1).sum();
+            lines.add(fragment);
+            // Sealed by a torn record of the newer version.
+            lines.add(text("{\"length\":" + fragment.length + ",\"offset\":" + offset + ",\"prev\":\""
+                    + ChainCheck.sha256(newer) + "\",\"seq\":4,\"sha256\":\"" + ChainCheck.sha256(fragment)
+                    + "\",\"type\":\"torn\",\"version\":2}"));
+            write(lines);
+
+            AuditReport intact = verify();
+            assertThat(intact.outcome()).as(intact.problem()).isEqualTo(Outcome.UNSUPPORTED);
+            assertThat(intact.sealed()).isEqualTo(1);
+
+            lines.set(3, text("{\"HALF\":"));
+            write(lines);
+            assertThat(verify().problem()).endsWith("seals the line at byte " + offset
+                    + ", but that line's bytes have changed since");
+        }
+
+        @Test
+        void aHalfWrittenLineSealedWhereTheNewerVersionBeginsIsSealedToo() throws Exception {
+            List<byte[]> lines = new ArrayList<>(chain(session().subList(0, 2)));
+            byte[] fragment = text("{\"half\":");
+            long offset = lines.stream().mapToLong(line -> line.length + 1).sum();
+            lines.add(fragment);
+            lines.add(text("{\"length\":" + fragment.length + ",\"offset\":" + offset + ",\"prev\":\""
+                    + ChainCheck.sha256(lines.get(1)) + "\",\"seq\":3,\"sha256\":\"" + ChainCheck.sha256(fragment)
+                    + "\",\"type\":\"torn\",\"version\":2}"));
+            write(lines);
+
+            AuditReport report = verify();
+
+            assertThat(report.outcome()).as(report.problem()).isEqualTo(Outcome.UNSUPPORTED);
+            assertThat(report.sealed()).isEqualTo(1);
+            assertThat(report.problem()).startsWith("line 4 (byte ");
         }
 
         @Test

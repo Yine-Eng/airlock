@@ -20,13 +20,12 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.BitSet;
-import java.util.HashSet;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
-import java.util.Set;
+import tools.jackson.core.StreamReadFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -43,11 +42,16 @@ import tools.jackson.databind.json.JsonMapper;
  *       read as a record: the torn record must give its offset, length and SHA-256 exactly.
  *   <li><b>Results</b>: each result names an earlier decision of the same ref, tool and airlock
  *       instance whose call was forwarded, and each decision has at most one result.
+ *   <li><b>Instances</b>: an airlock instance starts once. Its decisions, results and stop come
+ *       after its start and before its stop. Only a torn record may come before the start of the
+ *       instance that wrote it, and then that start must follow it at once.
  * </ul>
  *
- * <p>A record of an unknown format version stops the check, but only after the chain around it is
- * checked on its bytes: its own {@code prev}, and the next line's. Damage is reported as damage;
- * only an intact chain around the record makes the outcome {@link Outcome#UNSUPPORTED}.
+ * <p>From a record of an unknown format version on, what records say is not checked, but the chain
+ * still is, to the end of the file: every format version keeps the top-level {@code seq} and
+ * {@code prev} with the same meaning (ADR 0013), so a line whose {@code seq} or {@code prev} is
+ * missing, unreadable or wrong is damage. Only a chain intact to the end makes the outcome
+ * {@link Outcome#UNSUPPORTED}. A log with no records at all is {@link Outcome#NO_RECORDS}.
  *
  * <p>A forwarded call with no result, and an airlock with no stop record, are notes, never damage:
  * the call may still be running in a live log, or airlock may have been killed.
@@ -64,7 +68,10 @@ public final class AuditVerifier {
     /** How every torn record ends: its type and version are the last keys in RFC 8785 order. */
     private static final byte[] TORN_ENDING = ",\"type\":\"torn\",\"version\":1}".getBytes(StandardCharsets.UTF_8);
 
-    private static final JsonMapper LENIENT = JsonMapper.builder().build();
+    /** Reads lines of a format this airlock cannot fully read. Two keys of one name make a line unreadable. */
+    private static final JsonMapper LENIENT = JsonMapper.builder()
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+            .build();
 
     private AuditVerifier() {
     }
@@ -203,8 +210,17 @@ public final class AuditVerifier {
         private final BitSet decisions = new BitSet();
         private final BitSet resulted = new BitSet();
         private final Map<Long, Call> waiting = new LinkedHashMap<>();
+        /** Instances that started and have not stopped, with the seq of their start. */
         private final Map<String, Long> running = new LinkedHashMap<>();
-        private final Set<String> stopped = new HashSet<>();
+        /** Every instance that started, with the seq of its start. */
+        private final Map<String, Long> started = new HashMap<>();
+        /** Instances that stopped, with the seq of their stop. */
+        private final Map<String, Long> stopped = new HashMap<>();
+        /** The instance of a torn record that came before its start, while that start is still to come. */
+        private String tornBefore;
+        /** The first record of an unknown version; from it on only the chain is checked. */
+        private Line unknown;
+        private String unknownMessage;
 
         Walk(Lines lines, AuditHead expected) {
             this.lines = lines;
@@ -215,17 +231,27 @@ public final class AuditVerifier {
             Line current = lines.next();
             while (current != null && outcome == null) {
                 Line next = lines.next();
-                AuditRecord seal = next == null ? null : sealing(current, next);
+                Seal seal = next == null ? null : sealing(current, next);
                 if (seal != null) {
-                    checkSealed(current, next, (Torn) seal.event());
+                    checkSealed(current, next, seal);
                     if (outcome == null) {
-                        accept(next, seal);
+                        if (seal.record() == null && unknown == null) {
+                            beginUnknown(next);
+                        } else if (unknown != null || seal.record() == null) {
+                            chainOnly(next);
+                        } else {
+                            accept(next, seal.record());
+                        }
                     }
                     current = lines.next();
                 } else {
-                    record(current, next);
+                    record(current);
                     current = next;
                 }
+            }
+            if (outcome == null && tornBefore != null && lines.unfinished == null) {
+                fail("the log ends in a torn record from airlock " + tornBefore + ", which never started:"
+                        + " a writer always follows such a torn record with its start record");
             }
             if (outcome == null && lines.shrank) {
                 fail("the log got shorter while it was checked: it was cut");
@@ -240,29 +266,66 @@ public final class AuditVerifier {
                         + " seals it (" + lines.unfinished.length() + " bytes): a writer may have stopped"
                         + " mid-write, which is not proof of tampering";
             }
+            if (outcome == null && unknown != null) {
+                outcome = Outcome.UNSUPPORTED;
+                problem = unknown.where() + ": " + unknownMessage + "; the chain was checked to the end of the log,"
+                        + " but what the records say was not checked from there on";
+            }
+            if (outcome == null && records == 0) {
+                outcome = Outcome.NO_RECORDS;
+                problem = "the log has no records";
+            }
+            // From an unknown version on, a missing result or stop may well be in the unchecked part.
+            List<String> notes = unknown == null && outcome != Outcome.DAMAGED ? notes() : List.of();
             return new AuditReport(outcome == null ? Outcome.INTACT : outcome, problem, records, starts, stops,
-                    sealed, head, notes());
+                    sealed, head, notes);
         }
 
-        /** The torn record on {@code next}, if it seals {@code line}. Looks at {@code line} by its bytes only. */
-        private static AuditRecord sealing(Line line, Line next) {
-            if (next.bytes() == null || !endsWith(next.bytes(), TORN_ENDING)) {
-                return null;
-            }
-            try {
-                AuditRecord record = AuditRecord.parse(next.bytes());
-                return record.event() instanceof Torn torn && torn.offset() == line.offset() ? record : null;
-            } catch (AuditFormatException e) {
-                return null;
-            }
+        /**
+         * A torn record that seals a half-written line: the offset, length and SHA-256 it gives, and the
+         * record itself if it is of the version this airlock reads.
+         */
+        private record Seal(long offset, long length, String sha256, AuditRecord record) {
         }
 
-        private void checkSealed(Line line, Line sealLine, Torn torn) {
-            if (torn.length() != line.length()) {
-                fail(sealLine.where() + " seals " + torn.length() + " bytes at byte " + torn.offset()
+        /**
+         * The torn record on {@code next}, if it seals {@code line}. Looks at {@code line} by its bytes
+         * only. After an unknown version, a torn record of a newer version seals a line too, if it
+         * gives the same fields; it is then still checked by the same rule.
+         */
+        private Seal sealing(Line line, Line next) {
+            if (next.bytes() == null) {
+                return null;
+            }
+            if (endsWith(next.bytes(), TORN_ENDING)) {
+                try {
+                    AuditRecord record = AuditRecord.parse(next.bytes());
+                    if (record.event() instanceof Torn torn && torn.offset() == line.offset()) {
+                        return new Seal(torn.offset(), torn.length(), torn.sha256(), record);
+                    }
+                } catch (AuditFormatException e) {
+                    // Not a torn record of this version.
+                }
+            }
+            JsonNode node = leniently(next.bytes());
+            Long version = node == null ? null : number(node.get("version"));
+            boolean newer = version != null && version != AuditRecord.VERSION;
+            if (node == null || !(unknown != null || newer) || !"torn".equals(text(node.get("type")))) {
+                return null;
+            }
+            Long offset = number(node.get("offset"));
+            Long length = number(node.get("length"));
+            String sha256 = text(node.get("sha256"));
+            return offset != null && offset == line.offset() && length != null && sha256 != null
+                    ? new Seal(offset, length, sha256, null) : null;
+        }
+
+        private void checkSealed(Line line, Line sealLine, Seal seal) {
+            if (seal.length() != line.length()) {
+                fail(sealLine.where() + " seals " + seal.length() + " bytes at byte " + seal.offset()
                         + ", but the line there has " + line.length());
-            } else if (!torn.sha256().equals(line.sha256())) {
-                fail(sealLine.where() + " seals the line at byte " + torn.offset()
+            } else if (!seal.sha256().equals(line.sha256())) {
+                fail(sealLine.where() + " seals the line at byte " + seal.offset()
                         + ", but that line's bytes have changed since");
             } else {
                 sealed++;
@@ -270,10 +333,14 @@ public final class AuditVerifier {
         }
 
         /** A line that must be a record of the chain. */
-        private void record(Line line, Line next) {
+        private void record(Line line) {
             if (line.bytes() == null) {
                 fail(line.where() + " is longer than " + AuditRecord.MAX_LINE_BYTES
                         + " bytes and no torn record seals it");
+                return;
+            }
+            if (unknown != null) {
+                chainOnly(line);
                 return;
             }
             AuditRecord record;
@@ -281,7 +348,7 @@ public final class AuditVerifier {
                 record = AuditRecord.parse(line.bytes());
             } catch (AuditFormatException e) {
                 if (e.unsupportedVersion()) {
-                    unsupported(line, next, e.getMessage());
+                    beginUnknown(line);
                 } else {
                     fail(line.where() + " is not a record as airlock writes it: " + e.getMessage());
                 }
@@ -297,25 +364,19 @@ public final class AuditVerifier {
 
         /** Adds a record to the chain, checking its place and what it says. */
         private void accept(Line line, AuditRecord record) {
-            if (record.seq() != nextSeq) {
-                fail(line.where() + " has seq " + record.seq() + " where " + nextSeq + " was expected: a record"
-                        + " was removed, added or moved");
-                return;
-            }
-            if (!record.prev().equals(lastHash)) {
-                fail(line.where() + ", record " + record.seq() + ": prev does not match the hash of the record"
-                        + " before it: a record was changed, removed, added or moved");
+            if (!inPlace(line, record.seq(), record.prev()) || !byItsInstance(line, record)) {
                 return;
             }
             switch (record.event()) {
                 case Start start -> {
                     starts++;
                     running.put(record.instance(), record.seq());
+                    started.put(record.instance(), record.seq());
                 }
                 case Stop stop -> {
                     stops++;
                     running.remove(record.instance());
-                    stopped.add(record.instance());
+                    stopped.put(record.instance(), record.seq());
                 }
                 case CallDecision decision -> {
                     decisions.set(index(record.seq()));
@@ -332,14 +393,103 @@ public final class AuditVerifier {
             if (outcome != null) {
                 return;
             }
+            advance(line, record.seq());
+        }
+
+        /** Whether a record has the next seq and follows the record before it. */
+        private boolean inPlace(Line line, long seq, String prev) {
+            if (seq != nextSeq) {
+                fail(line.where() + " has seq " + seq + " where " + nextSeq + " was expected: a record"
+                        + " was removed, added or moved");
+                return false;
+            }
+            if (!prev.equals(lastHash)) {
+                fail(line.where() + ", record " + seq + ": prev does not match the hash of the record"
+                        + " before it: a record was changed, removed, added or moved");
+                return false;
+            }
+            return true;
+        }
+
+        /**
+         * Whether the record's airlock instance could have written it: a start from an instance that
+         * never started before; anything else from an instance that started and has not stopped,
+         * except a torn record just before its instance's start.
+         */
+        private boolean byItsInstance(Line line, AuditRecord record) {
+            String instance = record.instance();
+            String what = line.where() + ", record " + record.seq() + ": airlock " + instance;
+            boolean isStart = record.event() instanceof Start;
+            if (tornBefore != null) {
+                String torn = tornBefore;
+                tornBefore = null;
+                if (!isStart || !instance.equals(torn)) {
+                    fail(line.where() + ", record " + record.seq() + ": the torn record before it came from airlock "
+                            + torn + ", which had not started, so the next record must be that airlock's start");
+                    return false;
+                }
+            }
+            if (isStart) {
+                Long before = started.get(instance);
+                if (before != null) {
+                    fail(what + " starts a second time (it started in record " + before + ")");
+                    return false;
+                }
+                return true;
+            }
+            if (running.containsKey(instance)) {
+                return true;
+            }
+            if (record.event() instanceof Torn && !started.containsKey(instance)) {
+                tornBefore = instance;
+                return true;
+            }
+            Long stop = stopped.get(instance);
+            fail(what + (stop != null ? " stopped in record " + stop : " has no start record before it")
+                    + ", so it could not have written this " + record.event().type() + " record");
+            return false;
+        }
+
+        /** The first record of an unknown version: from it on, only the chain is checked. */
+        private void beginUnknown(Line line) {
+            unknown = line;
+            try {
+                AuditRecord.parse(line.bytes());
+                unknownMessage = "a record of an unknown version";
+            } catch (AuditFormatException e) {
+                unknownMessage = e.getMessage();
+            }
+            chainOnly(line);
+        }
+
+        /**
+         * A line from an unknown version on: only its place in the chain is checked, by the top-level
+         * {@code seq} and {@code prev} that every format version keeps.
+         */
+        private void chainOnly(Line line) {
+            JsonNode node = leniently(line.bytes());
+            Long seq = node == null ? null : number(node.get("seq"));
+            String prev = node == null ? null : text(node.get("prev"));
+            if (seq == null || prev == null) {
+                fail(line.where() + " has no readable " + (seq == null ? "seq" : "prev")
+                        + ", which every version of the record format keeps: the line was changed");
+                return;
+            }
+            if (inPlace(line, seq, prev)) {
+                advance(line, seq);
+            }
+        }
+
+        /** Makes a record that was checked the last one of the chain. */
+        private void advance(Line line, long seq) {
             records++;
             nextSeq++;
             lastHash = line.sha256();
-            head = new AuditHead(record.seq(), line.sha256());
-            if (expected != null && expected.seq() == record.seq()) {
+            head = new AuditHead(seq, line.sha256());
+            if (expected != null && expected.seq() == seq) {
                 expectedSeen = true;
                 if (!expected.sha256().equals(line.sha256())) {
-                    fail("record " + record.seq() + " has hash " + line.sha256() + ", not the expected head's "
+                    fail("record " + seq + " has hash " + line.sha256() + ", not the expected head's "
                             + expected.sha256() + ": the log was rewritten up to there");
                 }
             }
@@ -369,27 +519,10 @@ public final class AuditVerifier {
             resulted.set(index(d));
         }
 
-        private void unsupported(Line line, Line next, String message) {
-            Optional<String> ownPrev = prev(line.bytes());
-            if (ownPrev.isPresent() && !ownPrev.get().equals(lastHash)) {
-                fail(line.where() + " (" + message + "): its prev does not match the hash of the record before it");
-                return;
-            }
-            if (next != null && next.bytes() != null) {
-                Optional<String> nextPrev = prev(next.bytes());
-                if (nextPrev.isPresent() && !nextPrev.get().equals(line.sha256())) {
-                    fail(next.where() + ": prev does not match the hash of " + line.where());
-                    return;
-                }
-            }
-            outcome = Outcome.UNSUPPORTED;
-            problem = line.where() + ": " + message + "; it and everything after it are unchecked";
-        }
-
         private List<String> notes() {
             List<String> notes = new ArrayList<>();
             for (Call call : waiting.values()) {
-                notes.add(stopped.contains(call.instance())
+                notes.add(stopped.containsKey(call.instance())
                         ? "the call decided in record " + call.seq() + " (ref " + call.ref() + ", tool " + call.tool()
                                 + ") was forwarded but has no result record"
                         : "the call decided in record " + call.seq() + " (ref " + call.ref() + ", tool " + call.tool()
@@ -412,15 +545,24 @@ public final class AuditVerifier {
         }
     }
 
-    /** A line's {@code prev}, read leniently, for a record of a format this airlock cannot fully read. */
-    private static Optional<String> prev(byte[] line) {
+    /** A line read as JSON without the record format's rules, or null if it is not a JSON object. */
+    private static JsonNode leniently(byte[] line) {
         try {
             JsonNode node = LENIENT.readTree(line);
-            JsonNode prev = node == null ? null : node.get("prev");
-            return prev != null && prev.isString() ? Optional.of(prev.asString()) : Optional.empty();
+            return node != null && node.isObject() ? node : null;
         } catch (RuntimeException e) {
-            return Optional.empty();
+            return null;
         }
+    }
+
+    /** A whole number that fits a long, or null. */
+    private static Long number(JsonNode node) {
+        return node != null && node.isIntegralNumber() && node.canConvertToLong() ? node.longValue() : null;
+    }
+
+    /** A string, or null. */
+    private static String text(JsonNode node) {
+        return node != null && node.isString() ? node.asString() : null;
     }
 
     private static boolean endsWith(byte[] bytes, byte[] ending) {

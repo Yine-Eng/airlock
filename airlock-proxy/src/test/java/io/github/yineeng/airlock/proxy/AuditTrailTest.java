@@ -176,8 +176,11 @@ class AuditTrailTest {
                         + " until it is restarted: the audit log " + logFile + " is gone: it was deleted or moved"
                         + " after this airlock wrote to it, and airlock does not begin a new log while it runs");
 
-        // A restarted airlock goes on from the log as it is now, and serves again.
-        AuditTrail restarted = started(Duration.ofSeconds(2));
+        // A restarted airlock, a new process with a new instance id, goes on from the log as it is
+        // now, and serves again.
+        AuditTrail restarted = new AuditTrail(folder, "0123456789ab", start,
+                AuditSink.startupLine(guardrails, approvals), disk::open, Duration.ofSeconds(2), stderr::add);
+        restarted.start();
         assertThat(proxy(restarted).handle(transfer(4))).isSameAs(lastAnswer);
         assertThat(forwarded).extracting(a -> a.get("amount")).containsExactly(1, 4);
         assertThat(verify().outcome()).isEqualTo(AuditReport.Outcome.INTACT);
