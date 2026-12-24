@@ -13,13 +13,14 @@ public final class AuditWriteException extends Exception {
     /** Whether the log can still be used after this failure. */
     public enum Kind {
         /**
-         * Nothing was written and the log is as it was, so the next record may succeed: the lock
-         * was busy for too long, or the record was too long to write.
+         * Nothing was written and the log is as it was, so the next record may succeed: the log was
+         * busy for too long, the record was too long to write, or a write failed (on a full disk,
+         * say) and what it had written was removed again.
          */
         NOT_WRITTEN,
         /**
          * The log can no longer be trusted to continue: it was cut, replaced, deleted or damaged, or
-         * a write failed part way. Every later record is refused too, until airlock is restarted.
+         * a write failed part way and what it wrote could not be removed, or could not be forced to disk. Every later record is refused too, until airlock is restarted.
          */
         BROKEN
     }
@@ -33,6 +34,10 @@ public final class AuditWriteException extends Exception {
 
     static AuditWriteException notWritten(String message) {
         return new AuditWriteException(Kind.NOT_WRITTEN, message, null);
+    }
+
+    static AuditWriteException notWritten(String message, Throwable cause) {
+        return new AuditWriteException(Kind.NOT_WRITTEN, message, cause);
     }
 
     static AuditWriteException broken(String message) {

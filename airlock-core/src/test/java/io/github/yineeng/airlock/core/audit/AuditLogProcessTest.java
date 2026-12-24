@@ -210,7 +210,7 @@ class AuditLogProcessTest {
 
         assertThatThrownBy(() -> openHere("cccccccccccc", Duration.ofMillis(300)))
                 .isInstanceOfSatisfying(AuditWriteException.class, e -> assertThat(e.kind()).isEqualTo(Kind.NOT_WRITTEN))
-                .hasMessageContaining("stayed busy for 300 ms, so nothing was written");
+                .hasMessageContaining("the audit log stayed busy for 300 ms (its lock is ");
         assertThat(file).doesNotExist();
 
         holder.destroyForcibly();

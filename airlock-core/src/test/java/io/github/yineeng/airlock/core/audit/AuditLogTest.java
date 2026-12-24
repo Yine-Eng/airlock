@@ -428,8 +428,8 @@ class AuditLogTest {
         long started = System.nanoTime();
         assertThatThrownBy(() -> log.append(allow("t")))
                 .isInstanceOfSatisfying(AuditWriteException.class, e -> assertThat(e.kind()).isEqualTo(Kind.NOT_WRITTEN))
-                .hasMessage("the audit log's lock (" + folder.resolve(AuditLog.LOCK_NAME) + ") stayed busy for 300 ms,"
-                        + " so nothing was written");
+                .hasMessage("the audit log stayed busy for 300 ms (its lock is " + folder.resolve(AuditLog.LOCK_NAME)
+                        + "), so nothing was written");
         assertThat(Duration.ofNanos(System.nanoTime() - started)).isGreaterThanOrEqualTo(SHORT);
         assertThat(bytes()).isEqualTo(before);
 
@@ -455,19 +455,84 @@ class AuditLogTest {
     // ---- a write that fails ------------------------------------------------------------------------
 
     @Test
-    void aWriteThatFailsPartWayBreaksTheLogAndTheNextWriterSealsWhatWasWritten() throws Exception {
+    void aFailedWriteIsCutBackSoTheLogIsAsItWasAndGoesOn() throws Exception {
+        AuditLog log = AuditLog.open(folder, ME, START, notices::add, clock, SHORT, failingOnSecond(
+                Failure.WRITE_HALF));
+        byte[] before = bytes();
+
+        assertThatThrownBy(() -> log.append(allow("t")))
+                .isInstanceOfSatisfying(AuditWriteException.class, e -> assertThat(e.kind()).isEqualTo(Kind.NOT_WRITTEN))
+                .hasMessage("writing to the audit log " + file + " failed: IOException: No space left on device"
+                        + " (the part written was removed, so the log is as it was)");
+        assertThat(bytes()).isEqualTo(before);
+        assertThat(log.append(allow("t")).seq()).isEqualTo(2);
+        assertThat(ChainCheck.intact(file)).hasSize(2);
+    }
+
+    /** How the second batch's write goes wrong. */
+    private enum Failure {
+        /** Half the bytes are written, then the write fails, as on a full disk. */
+        WRITE_HALF,
+        /** As WRITE_HALF, and cutting the file back fails too. */
+        WRITE_HALF_THEN_CUT,
+        /** As WRITE_HALF, and forcing the cut to disk fails. */
+        WRITE_HALF_THEN_FORCE_CUT,
+        /** The whole batch is written, but forcing it to disk fails. */
+        FORCE
+    }
+
+    /** Works normally for the first batch (the start record); the second goes wrong this way, once. */
+    private static AuditLog.Disk failingOnSecond(Failure failure) {
+        int[] writes = {0};
+        boolean[] failedWrite = {false};
+        return new AuditLog.Disk() {
+            @Override
+            public void write(java.nio.channels.FileChannel channel, ByteBuffer bytes, long position)
+                    throws IOException {
+                if (writes[0]++ != 1 || failure == Failure.FORCE) {
+                    AuditLog.DIRECT.write(channel, bytes, position);
+                    return;
+                }
+                failedWrite[0] = true;
+                ByteBuffer half = bytes.duplicate();
+                half.limit(bytes.position() + bytes.remaining() / 2);
+                AuditLog.DIRECT.write(channel, half, position);
+                throw new IOException("No space left on device");
+            }
+
+            @Override
+            public void truncate(java.nio.channels.FileChannel channel, long size) throws IOException {
+                if (failure == Failure.WRITE_HALF_THEN_CUT) {
+                    throw new IOException("Input/output error");
+                }
+                channel.truncate(size);
+            }
+
+            @Override
+            public void force(java.nio.channels.FileChannel channel) throws IOException {
+                if (failure == Failure.FORCE && writes[0] == 2
+                        || failure == Failure.WRITE_HALF_THEN_FORCE_CUT && failedWrite[0]) {
+                    throw new IOException("Input/output error");
+                }
+                channel.force(true);
+            }
+        };
+    }
+
+    @Test
+    void aFailedWriteThatCannotBeCutBackBreaksTheLogAndTheNextWriterSealsWhatWasLeft() throws Exception {
         AuditLog running = open(ME);
-        AuditLog failing = AuditLog.open(folder, OTHER, START, notices::add, clock, SHORT, halfThenFailAfterFirst());
+        AuditLog failing = AuditLog.open(folder, OTHER, START, notices::add, clock, SHORT,
+                failingOnSecond(Failure.WRITE_HALF_THEN_CUT));
         long sizeBefore = Files.size(file);
 
         assertThatThrownBy(() -> failing.append(allow("t")))
                 .isInstanceOfSatisfying(AuditWriteException.class, e -> assertThat(e.kind()).isEqualTo(Kind.BROKEN))
-                .hasMessage("writing to the audit log " + file + " failed, perhaps part way: IOException: No space"
-                        + " left on device (the next airlock to start seals anything half-written)");
+                .hasMessage("writing to the audit log " + file + " failed: IOException: No space left on device,"
+                        + " and the part written could not be removed (the next airlock to start seals it)");
         byte[] halfWritten = bytes();
-        assertThat(halfWritten.length).isGreaterThan((int) sizeBefore);
         assertThat(halfWritten[halfWritten.length - 1]).isNotEqualTo((byte) '\n');
-        // The failed writer takes no more records, even once the disk has room again.
+        // The broken writer takes no more records, even once the disk works again.
         assertThatThrownBy(() -> failing.append(allow("t")))
                 .isInstanceOfSatisfying(AuditWriteException.class, e -> assertThat(e.kind()).isEqualTo(Kind.BROKEN));
         assertThat(bytes()).isEqualTo(halfWritten);
@@ -479,19 +544,300 @@ class AuditLogTest {
         assertThat(((Torn) records.get(2).event()).offset()).isEqualTo(sizeBefore);
     }
 
-    /** Writes the first batch (the start record) normally, then half of each batch before failing. */
-    private static AuditLog.Output halfThenFailAfterFirst() {
+    @Test
+    void aCutBackThatCannotBeForcedToDiskBreaksTheLog() throws Exception {
+        AuditLog log = AuditLog.open(folder, ME, START, notices::add, clock, SHORT,
+                failingOnSecond(Failure.WRITE_HALF_THEN_FORCE_CUT));
+
+        assertThatThrownBy(() -> log.append(allow("t")))
+                .isInstanceOfSatisfying(AuditWriteException.class, e -> assertThat(e.kind()).isEqualTo(Kind.BROKEN))
+                .hasMessageContaining("and the part written could not be removed");
+    }
+
+    @Test
+    void aRecordThatCannotBeForcedToDiskBreaksTheLog() throws Exception {
+        AuditLog log = AuditLog.open(folder, ME, START, notices::add, clock, SHORT, failingOnSecond(Failure.FORCE));
+
+        assertThatThrownBy(() -> log.append(allow("t")))
+                .isInstanceOfSatisfying(AuditWriteException.class, e -> assertThat(e.kind()).isEqualTo(Kind.BROKEN))
+                .hasMessage("could not force the audit log " + file + " to disk: IOException: Input/output error");
+        assertThatThrownBy(() -> log.append(allow("t")))
+                .isInstanceOfSatisfying(AuditWriteException.class, e -> assertThat(e.kind()).isEqualTo(Kind.BROKEN))
+                .hasMessageStartingWith("the audit log stopped taking records earlier: ");
+    }
+
+    @Test
+    void theFolderIsForcedToDiskWhenANewLogIsBegunAndOnlyThen() throws Exception {
+        List<Path> forced = new CopyOnWriteArrayList<>();
+        AuditLog.Disk recording = new AuditLog.Disk() {
+            @Override
+            public void write(java.nio.channels.FileChannel channel, ByteBuffer bytes, long position)
+                    throws IOException {
+                AuditLog.DIRECT.write(channel, bytes, position);
+            }
+
+            @Override
+            public void forceFolder(Path folder) throws IOException {
+                forced.add(folder);
+                AuditLog.DIRECT.forceFolder(folder);
+            }
+        };
+
+        AuditLog log = AuditLog.open(folder, ME, START, notices::add, clock, SHORT, recording);
+        assertThat(forced).containsExactly(folder);
+        log.append(allow("t"));
+        AuditLog.open(folder, OTHER, START, notices::add, clock, SHORT, recording);
+        assertThat(forced).containsExactly(folder);
+    }
+
+    @Test
+    void forcingAFolderWorksOrIsSkippedWhereTheSystemCannotOpenFolders() throws Exception {
+        // On Linux and macOS this forces the folder; on Windows it is skipped. Either way, no failure.
+        AuditLog.DIRECT.forceFolder(folder);
+    }
+
+    // ---- interrupts --------------------------------------------------------------------------------
+
+    /**
+     * A caller's interrupt must neither lose its record nor break the log: an "unknown" result is
+     * often written by a thread that is being cancelled or shut down.
+     */
+    @Nested
+    class Interrupts {
+
+        @Test
+        void aCallerInterruptedBeforeAndAfterItsRecordsStillHasThemWrittenAndKeepsItsInterrupt() throws Exception {
+            AuditLog log = open(ME);
+
+            Thread.currentThread().interrupt();
+            try {
+                AuditRecord first = log.append(allow("before"));
+                // Still interrupted after the first record: the next one is written too.
+                AuditRecord second = log.append(allow("after"));
+                assertThat(Thread.currentThread().isInterrupted()).isTrue();
+                assertThat(List.of(first.seq(), second.seq())).containsExactly(2L, 3L);
+            } finally {
+                Thread.interrupted();
+            }
+            assertThat(ChainCheck.intact(file)).hasSize(3);
+        }
+
+        @Test
+        void aCallerInterruptedDuringItsWriteStillHasItWrittenAndTheLogStaysUsable() throws Exception {
+            CountDownLatch writing = new CountDownLatch(1);
+            CountDownLatch go = new CountDownLatch(1);
+            AuditLog log = AuditLog.open(folder, ME, START, notices::add, clock, Duration.ofSeconds(5),
+                    pauseOnSecondWrite(writing, go));
+            CallerThread caller = new CallerThread(() -> log.append(allow("during")));
+
+            writing.await();
+            caller.interrupt();
+            go.countDown();
+
+            assertThat(caller.result()).extracting(AuditRecord::seq).isEqualTo(2L);
+            assertThat(caller.wasInterruptedAfterwards()).isTrue();
+            assertThat(log.append(allow("next")).seq()).isEqualTo(3);
+            assertThat(ChainCheck.intact(file)).hasSize(3);
+        }
+
+        @Test
+        void aCallerInterruptedWhileWaitingBehindAnotherWriteStillHasItWritten() throws Exception {
+            CountDownLatch writing = new CountDownLatch(1);
+            CountDownLatch go = new CountDownLatch(1);
+            AuditLog log = AuditLog.open(folder, ME, START, notices::add, clock, Duration.ofSeconds(5),
+                    pauseOnSecondWrite(writing, go));
+            CallerThread first = new CallerThread(() -> log.append(allow("first")));
+            writing.await();
+            CallerThread second = new CallerThread(() -> log.append(allow("second")));
+            Thread.sleep(100);
+
+            second.interrupt();
+            go.countDown();
+
+            assertThat(first.result().seq()).isEqualTo(2);
+            assertThat(second.result().seq()).isEqualTo(3);
+            assertThat(second.wasInterruptedAfterwards()).isTrue();
+        }
+    }
+
+    /** Writes the first batch normally; the second signals {@code writing} and waits for {@code go}. */
+    private static AuditLog.Disk pauseOnSecondWrite(CountDownLatch writing, CountDownLatch go) {
         int[] writes = {0};
         return (channel, bytes, position) -> {
-            if (writes[0]++ == 0) {
+            if (writes[0]++ == 1) {
+                writing.countDown();
+                // Waits whatever happens to this thread, as a slow disk would.
+                boolean interrupted = false;
+                while (true) {
+                    try {
+                        go.await();
+                        break;
+                    } catch (InterruptedException e) {
+                        interrupted = true;
+                    }
+                }
+                if (interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            AuditLog.DIRECT.write(channel, bytes, position);
+        };
+    }
+
+    /** Calls the log on a thread of its own, so the test can interrupt it. */
+    private static final class CallerThread {
+        interface Call {
+            AuditRecord call() throws Exception;
+        }
+
+        private final Thread thread;
+        private volatile AuditRecord result;
+        private volatile Throwable failure;
+        private volatile boolean interruptedAfterwards;
+
+        CallerThread(Call call) {
+            thread = new Thread(() -> {
+                try {
+                    result = call.call();
+                } catch (Throwable e) {
+                    failure = e;
+                }
+                interruptedAfterwards = Thread.currentThread().isInterrupted();
+            });
+            thread.start();
+        }
+
+        void interrupt() {
+            thread.interrupt();
+        }
+
+        AuditRecord result() throws InterruptedException {
+            thread.join(30_000);
+            assertThat(thread.isAlive()).as("still waiting").isFalse();
+            assertThat(failure).as("failure").isNull();
+            return result;
+        }
+
+        boolean wasInterruptedAfterwards() throws InterruptedException {
+            result();
+            return interruptedAfterwards;
+        }
+    }
+
+    // ---- a full disk -------------------------------------------------------------------------------
+
+    /** A disk with a number of free bytes: a write that needs more writes what fits, then fails. */
+    private static final class SmallDisk implements AuditLog.Disk {
+        volatile long free = Long.MAX_VALUE;
+
+        @Override
+        public void write(java.nio.channels.FileChannel channel, ByteBuffer bytes, long position) throws IOException {
+            if (bytes.remaining() <= free) {
+                free -= bytes.remaining();
                 AuditLog.DIRECT.write(channel, bytes, position);
                 return;
             }
-            ByteBuffer half = bytes.duplicate();
-            half.limit(bytes.position() + bytes.remaining() / 2);
-            AuditLog.DIRECT.write(channel, half, position);
+            ByteBuffer part = bytes.duplicate();
+            part.limit(bytes.position() + (int) free);
+            free = 0;
+            AuditLog.DIRECT.write(channel, part, position);
             throw new IOException("No space left on device");
-        };
+        }
+    }
+
+    @Test
+    void airlockRecoversFromAFullDiskOnceSpaceIsFreedEvenAfterRestartingWhileFull() throws Exception {
+        SmallDisk disk = new SmallDisk();
+        AuditLog running = AuditLog.open(folder, ME, START, notices::add, clock, SHORT, disk);
+        running.append(allow("t"));
+        // A writer was killed mid-write, leaving half a line.
+        Files.write(file, "{\"approval\":null,\"call".getBytes(StandardCharsets.UTF_8), StandardOpenOption.APPEND);
+        byte[] beforeFull = bytes();
+
+        // The disk fills up. The running airlock's record and a new airlock's start both fail part way.
+        disk.free = 20;
+        assertThatThrownBy(() -> running.append(allow("while full")))
+                .isInstanceOfSatisfying(AuditWriteException.class, e -> assertThat(e.kind()).isEqualTo(Kind.NOT_WRITTEN));
+        disk.free = 20;
+        assertThatThrownBy(() -> AuditLog.open(folder, OTHER, START, notices::add, clock, SHORT, disk))
+                .isInstanceOfSatisfying(AuditWriteException.class, e -> assertThat(e.kind()).isEqualTo(Kind.NOT_WRITTEN))
+                .hasMessageContaining("No space left on device");
+        // Restarted while still full: the same again. The old half-line is never cut.
+        disk.free = 20;
+        assertThatThrownBy(() -> AuditLog.open(folder, OTHER, START, notices::add, clock, SHORT, disk))
+                .isInstanceOfSatisfying(AuditWriteException.class, e -> assertThat(e.kind()).isEqualTo(Kind.NOT_WRITTEN));
+        assertThat(bytes()).isEqualTo(beforeFull);
+
+        // Space is freed: a new airlock starts, and the running one goes on.
+        disk.free = Long.MAX_VALUE;
+        AuditLog.open(folder, OTHER, START, notices::add, clock, SHORT, disk);
+        running.append(allow("after"));
+
+        assertThat(ChainCheck.intact(file)).extracting(r -> r.event().type())
+                .containsExactly("start", "decision", "torn", "start", "decision");
+    }
+
+    // ---- time spent waiting ------------------------------------------------------------------------
+
+    @Test
+    void callsWaitingTogetherAreEachRefusedAtTheirOwnTimeLimitAndNeverWrittenLater() throws Exception {
+        AuditLog log = open(ME);
+        LockHolder holder = new LockHolder(folder.resolve(AuditLog.LOCK_NAME));
+        int calls = 6;
+        ExecutorService pool = Executors.newFixedThreadPool(calls);
+        List<Future<Long>> refusedAfter = new ArrayList<>();
+        for (int i = 0; i < calls; i++) {
+            String tool = "queued-" + i;
+            refusedAfter.add(pool.submit(() -> {
+                long started = System.nanoTime();
+                try {
+                    log.append(allow(tool));
+                    return -1L;
+                } catch (AuditWriteException e) {
+                    assertThat(e.kind()).isEqualTo(Kind.NOT_WRITTEN);
+                    return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+                }
+            }));
+        }
+        List<Long> millis = new ArrayList<>();
+        for (Future<Long> future : refusedAfter) {
+            millis.add(future.get(30, TimeUnit.SECONDS));
+        }
+        holder.release();
+        pool.shutdown();
+
+        // Each was refused about 300 ms after it was made, not one after another.
+        assertThat(millis).as("ms until each call was refused").allSatisfy(ms ->
+                assertThat(ms).isBetween(SHORT.toMillis() - 5, SHORT.toMillis() + 450));
+        // None of them is written once the lock is free.
+        assertThat(log.append(allow("later")).seq()).isEqualTo(2);
+        Thread.sleep(200);
+        assertThat(ChainCheck.intact(file)).hasSize(2);
+    }
+
+    /** Holds the audit lock on a thread of its own until released. */
+    private static final class LockHolder {
+        private final CountDownLatch release = new CountDownLatch(1);
+        private final Thread thread;
+
+        LockHolder(Path lockFile) throws InterruptedException {
+            CountDownLatch locked = new CountDownLatch(1);
+            thread = new Thread(() -> {
+                try (AuditLock.Held held = AuditLock.acquire(lockFile, Duration.ofSeconds(5))) {
+                    locked.countDown();
+                    release.await();
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            });
+            thread.start();
+            locked.await();
+        }
+
+        void release() throws InterruptedException {
+            release.countDown();
+            thread.join();
+        }
     }
 
     @Test

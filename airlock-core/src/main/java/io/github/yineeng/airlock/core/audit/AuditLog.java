@@ -20,13 +20,33 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 /**
  * Adds records to an audit log: the file {@value #FILE_NAME} in an audit folder, which several
  * airlock processes may share.
  *
- * <p>Each record is added under the lock in {@value #LOCK_NAME} ({@link AuditLock}), in this order:
+ * <p>All file and lock work happens on one writer thread of this log's own, which nothing else
+ * interrupts. A caller hands its record over and waits, and an interrupt does not stop the wait: a
+ * {@code FileChannel} closes when its thread is interrupted, which would lose the record or break
+ * the log, and a cancelled call's "unknown" result is exactly the kind of record that must not be
+ * lost. The caller's interrupt is set again once its record is done.
+ *
+ * <p>Each record has {@link #LOCK_TIMEOUT} from the moment it is handed over, time spent waiting
+ * behind other records included. A record whose time runs out before the writer thread reaches it
+ * is taken out of the queue and never written.
+ *
+ * <p>The writer thread adds each record under the lock in {@value #LOCK_NAME} ({@link AuditLock}),
+ * in this order:
  * <ol>
  *   <li>Check that the last record this airlock wrote is still at its place, byte for byte. If the
  *       file was cut, replaced, deleted or rewritten, the log is broken: nothing more is written to
@@ -38,8 +58,14 @@ import java.util.function.Consumer;
  *       end it with a line break and seal it with a {@code torn} record naming its bytes. It is never
  *       cut away, since it is evidence.
  *   <li>Write the record and its line break in one write, and force them to disk before returning.
- *       A decision record is therefore on disk before its call can be forwarded.
+ *       A decision record is therefore on disk before its call can be forwarded. A new log's folder
+ *       is forced too, where the system allows it, so the new file itself survives a power cut.
  * </ol>
+ *
+ * <p>If that write fails part way, as on a full disk, the file is cut back to its size before the
+ * write, still under the lock, and forced. Only bytes this airlock has just written and never
+ * reported as written are removed; a half-written line that was there before is kept. If the cut is
+ * confirmed, nothing was written and the log can go on once there is space. If not, the log is broken.
  *
  * <p>Hashes are always taken from the bytes on disk, never from text decoded from them. Times come
  * from the clock as they are and may go backwards; {@code seq} gives the order.
@@ -56,15 +82,40 @@ public final class AuditLog {
     /** The lock file's name in the audit folder. */
     public static final String LOCK_NAME = "audit.lock";
 
-    /** How long to wait for the lock before a record is refused. */
+    /** How long a record may wait, for the records before it and for the lock, before it is refused. */
     public static final Duration LOCK_TIMEOUT = Duration.ofSeconds(5);
 
-    /** How a batch of bytes gets into the file. Tests replace it to fail part way through. */
-    interface Output {
+    /** The file operations the writer uses. Tests replace them to fail as a full or broken disk would. */
+    interface Disk {
+        /** Writes all the bytes at the position. */
         void write(FileChannel channel, ByteBuffer bytes, long position) throws IOException;
+
+        default void truncate(FileChannel channel, long size) throws IOException {
+            channel.truncate(size);
+        }
+
+        default void force(FileChannel channel) throws IOException {
+            channel.force(true);
+        }
+
+        /**
+         * Forces a folder's list of files to disk. Some systems, Windows among them, cannot open a
+         * folder for this, and their file systems record a new file without it.
+         */
+        default void forceFolder(Path folder) throws IOException {
+            FileChannel channel;
+            try {
+                channel = FileChannel.open(folder, StandardOpenOption.READ);
+            } catch (IOException e) {
+                return;
+            }
+            try (channel) {
+                channel.force(true);
+            }
+        }
     }
 
-    static final Output DIRECT = (channel, bytes, position) -> {
+    static final Disk DIRECT = (channel, bytes, position) -> {
         while (bytes.hasRemaining()) {
             position += channel.write(bytes, position);
         }
@@ -74,27 +125,38 @@ public final class AuditLog {
     private record Written(long seq, long offset, byte[] bytes) {
     }
 
+    private final Path folder;
     private final Path file;
     private final Path lockFile;
     private final String instance;
     private final Consumer<String> notices;
     private final Clock clock;
     private final Duration lockTimeout;
-    private final Output output;
+    private final Disk disk;
+    private final ExecutorService writer;
+    private final AtomicBoolean stopped = new AtomicBoolean();
 
+    // Used only on the writer thread.
     private Written mine;
     private AuditWriteException broken;
-    private boolean stopped;
+    private boolean stopWritten;
 
     private AuditLog(Path folder, String instance, Consumer<String> notices, Clock clock, Duration lockTimeout,
-            Output output) {
+            Disk disk) {
+        this.folder = folder;
         this.file = folder.resolve(FILE_NAME);
         this.lockFile = folder.resolve(LOCK_NAME);
         this.instance = AuditChecks.ref(instance, "instance");
         this.notices = Objects.requireNonNull(notices, "notices");
         this.clock = Objects.requireNonNull(clock, "clock");
         this.lockTimeout = Objects.requireNonNull(lockTimeout, "lockTimeout");
-        this.output = Objects.requireNonNull(output, "output");
+        this.disk = Objects.requireNonNull(disk, "disk");
+        this.writer = Executors.newSingleThreadExecutor(task -> {
+            Thread thread = new Thread(task, "airlock-audit-writer");
+            // A log that was never stopped, such as a broken one, must not keep the process alive.
+            thread.setDaemon(true);
+            return thread;
+        });
     }
 
     /**
@@ -113,16 +175,19 @@ public final class AuditLog {
     }
 
     static AuditLog open(Path folder, String instance, Start start, Consumer<String> notices, Clock clock,
-            Duration lockTimeout, Output output) throws AuditWriteException {
+            Duration lockTimeout, Disk disk) throws AuditWriteException {
         Objects.requireNonNull(start, "start");
         try {
             Files.createDirectories(folder);
         } catch (IOException e) {
             throw AuditWriteException.broken("could not create the audit folder " + folder + ": " + describe(e), e);
         }
-        AuditLog log = new AuditLog(folder, instance, notices, clock, lockTimeout, output);
-        synchronized (log) {
-            log.write(start, true);
+        AuditLog log = new AuditLog(folder, instance, notices, clock, lockTimeout, disk);
+        try {
+            log.submit(start, true);
+        } catch (AuditWriteException | RuntimeException e) {
+            log.writer.shutdown();
+            throw e;
         }
         return log;
     }
@@ -133,41 +198,153 @@ public final class AuditLog {
     }
 
     /**
-     * Adds a decision or result record and returns it as written.
+     * Adds a decision or result record and returns it as written. An interrupt does not stop this;
+     * the thread's interrupt is set again afterwards.
      *
      * @throws AuditWriteException if it was not written; see {@link AuditWriteException#kind()}
      * @throws IllegalStateException if the log was stopped
      */
-    public synchronized AuditRecord append(AuditEvent event) throws AuditWriteException {
+    public AuditRecord append(AuditEvent event) throws AuditWriteException {
         if (!(event instanceof CallDecision || event instanceof CallResult)) {
             throw new IllegalArgumentException("only decision and result records are added this way, not "
                     + event.type());
         }
-        if (stopped) {
+        if (stopped.get()) {
             throw new IllegalStateException("the audit log was stopped");
         }
-        return write(event, false);
+        return submit(event, false);
     }
 
     /**
-     * Adds the stop record, after which nothing more can be added.
+     * Adds the stop record, after which nothing more can be added, and ends the writer thread.
      *
      * @throws AuditWriteException if it was not written
      */
-    public synchronized AuditRecord stop() throws AuditWriteException {
-        if (stopped) {
+    public AuditRecord stop() throws AuditWriteException {
+        if (!stopped.compareAndSet(false, true)) {
             throw new IllegalStateException("the audit log was stopped");
         }
-        stopped = true;
-        return write(new Stop(), false);
+        try {
+            return submit(new Stop(), false);
+        } finally {
+            writer.shutdown();
+        }
     }
 
-    private AuditRecord write(AuditEvent event, boolean opening) throws AuditWriteException {
+    /** Hands a record to the writer thread and waits for it, at most until its time runs out in the queue. */
+    private AuditRecord submit(AuditEvent event, boolean opening) throws AuditWriteException {
+        Request request = new Request(event, opening, System.nanoTime() + lockTimeout.toNanos());
+        try {
+            writer.execute(() -> run(request));
+        } catch (RejectedExecutionException e) {
+            throw new IllegalStateException("the audit log was stopped");
+        }
+        return request.await();
+    }
+
+    /** One record handed to the writer thread. */
+    private final class Request {
+        private static final int QUEUED = 0;
+        private static final int RUNNING = 1;
+        private static final int TAKEN_OUT = 2;
+
+        final AuditEvent event;
+        final boolean opening;
+        final long deadline;
+        final AtomicInteger state = new AtomicInteger(QUEUED);
+        final CompletableFuture<AuditRecord> done = new CompletableFuture<>();
+
+        Request(AuditEvent event, boolean opening, long deadline) {
+            this.event = event;
+            this.opening = opening;
+            this.deadline = deadline;
+        }
+
+        /**
+         * Waits for the record, ignoring interrupts until it is done. A record still queued when its
+         * time runs out is taken out of the queue. One the writer thread has begun is waited for to
+         * the end, since it may already be on disk; the writer stops waiting for the lock at the same
+         * time limit.
+         */
+        AuditRecord await() throws AuditWriteException {
+            boolean interrupted = false;
+            try {
+                while (true) {
+                    try {
+                        if (state.get() != QUEUED) {
+                            return done.get();
+                        }
+                        long left = deadline - System.nanoTime();
+                        if (left <= 0) {
+                            if (state.compareAndSet(QUEUED, TAKEN_OUT)) {
+                                throw busy();
+                            }
+                            continue;
+                        }
+                        return done.get(left, TimeUnit.NANOSECONDS);
+                    } catch (InterruptedException e) {
+                        interrupted = true;
+                    } catch (TimeoutException e) {
+                        // Look again: still queued, or begun meanwhile.
+                    } catch (ExecutionException e) {
+                        throw rethrow(e.getCause());
+                    }
+                }
+            } finally {
+                if (interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        }
+    }
+
+    private static AuditWriteException rethrow(Throwable cause) {
+        if (cause instanceof AuditWriteException e) {
+            return e;
+        }
+        if (cause instanceof RuntimeException e) {
+            throw e;
+        }
+        if (cause instanceof Error e) {
+            throw e;
+        }
+        throw new IllegalStateException(cause);
+    }
+
+    private AuditWriteException busy() {
+        return AuditWriteException.notWritten("the audit log stayed busy for " + lockTimeout.toMillis()
+                + " ms (its lock is " + lockFile + "), so nothing was written");
+    }
+
+    /** On the writer thread: writes a record unless it was taken out of the queue. */
+    private void run(Request request) {
+        if (!request.state.compareAndSet(Request.QUEUED, Request.RUNNING)) {
+            return;
+        }
+        try {
+            if (stopWritten) {
+                throw new IllegalStateException("the audit log was stopped");
+            }
+            AuditRecord record = write(request);
+            if (request.event instanceof Stop) {
+                stopWritten = true;
+            }
+            request.done.complete(record);
+        } catch (Throwable e) {
+            request.done.completeExceptionally(e);
+        }
+    }
+
+    private AuditRecord write(Request request) throws AuditWriteException {
         if (broken != null) {
             throw AuditWriteException.broken("the audit log stopped taking records earlier: " + broken.getMessage());
         }
-        try (AuditLock.Held lock = AuditLock.acquire(lockFile, lockTimeout)) {
-            return writeLocked(event, opening);
+        long left = request.deadline - System.nanoTime();
+        try (AuditLock.Held lock = left <= 0 ? null : AuditLock.acquire(lockFile, Duration.ofNanos(left))) {
+            if (lock == null) {
+                throw busy();
+            }
+            return writeLocked(request.event, request.opening);
         } catch (AuditWriteException e) {
             if (e.kind() == AuditWriteException.Kind.BROKEN) {
                 broken = e;
@@ -220,17 +397,25 @@ public final class AuditLog {
             batch.write('\n');
 
             try {
-                output.write(channel, ByteBuffer.wrap(batch.toByteArray()), size);
-                channel.force(true);
+                disk.write(channel, ByteBuffer.wrap(batch.toByteArray()), size);
             } catch (IOException e) {
-                throw AuditWriteException.broken("writing to the audit log " + file + " failed, perhaps part way: "
-                        + describe(e) + " (the next airlock to start seals anything half-written)", e);
+                throw undo(channel, size, e);
+            }
+            boolean newLog = opening && tail.nextSeq() == 1;
+            try {
+                disk.force(channel);
+                if (newLog) {
+                    disk.forceFolder(folder);
+                }
+            } catch (IOException e) {
+                throw AuditWriteException.broken("could not force the audit log " + file + " to disk: "
+                        + describe(e), e);
             }
             byte[] line = Arrays.copyOf(bytes, bytes.length + 1);
             line[bytes.length] = '\n';
             mine = new Written(seq, offset, line);
 
-            if (opening && tail.nextSeq() == 1) {
+            if (newLog) {
                 notices.accept("new audit log at " + file + " (if there was one before, it was deleted or moved)");
             }
             if (tail.torn()) {
@@ -239,6 +424,26 @@ public final class AuditLog {
             }
             return record;
         }
+    }
+
+    /**
+     * After a write failed, perhaps part way: cuts the file back to its size before the write, which
+     * removes only the bytes just written, and forces it. Nothing was written if that is confirmed.
+     */
+    private AuditWriteException undo(FileChannel channel, long size, IOException failure) {
+        String what = "writing to the audit log " + file + " failed: " + describe(failure);
+        try {
+            disk.truncate(channel, size);
+            disk.force(channel);
+            if (channel.size() == size) {
+                return AuditWriteException.notWritten(what + " (the part written was removed, so the log is as"
+                        + " it was)", failure);
+            }
+        } catch (IOException e) {
+            failure.addSuppressed(e);
+        }
+        return AuditWriteException.broken(what + ", and the part written could not be removed (the next airlock"
+                + " to start seals it)", failure);
     }
 
     /** Fails unless the last record this airlock wrote is still where it wrote it, byte for byte. */

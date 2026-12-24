@@ -75,21 +75,21 @@ final class AuditLock {
     /**
      * Takes the lock, waiting at most {@code timeout} in all.
      *
-     * @throws AuditWriteException of kind {@link AuditWriteException.Kind#NOT_WRITTEN} if the lock
-     *     stayed busy for the whole time, or the thread was interrupted while waiting
+     * @return the held lock, or null if it stayed busy for the whole time or the thread was
+     *     interrupted while waiting (its interrupt is then set again)
      * @throws IOException if the lock file cannot be opened or locked
      */
-    static Held acquire(Path lockFile, Duration timeout) throws AuditWriteException, IOException {
+    static Held acquire(Path lockFile, Duration timeout) throws IOException {
         long deadline = System.nanoTime() + timeout.toNanos();
         Turn turn = IN_THIS_JVM.computeIfAbsent(lockFile.toAbsolutePath().normalize(), path -> new Turn());
         ReentrantLock jvm = turn.queue;
         try {
             if (!jvm.tryLock(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS)) {
-                throw busy(lockFile, timeout);
+                return null;
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw AuditWriteException.notWritten("interrupted while waiting for the audit log's lock");
+            return null;
         }
         FileChannel channel = null;
         boolean held = false;
@@ -112,13 +112,13 @@ final class AuditLock {
                     return new Held(turn, channel);
                 }
                 if (System.nanoTime() >= deadline) {
-                    throw busy(lockFile, timeout);
+                    return null;
                 }
                 Thread.sleep(RETRY_MILLIS);
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw AuditWriteException.notWritten("interrupted while waiting for the audit log's lock");
+            return null;
         } finally {
             if (!held) {
                 try {
@@ -130,10 +130,5 @@ final class AuditLock {
                 }
             }
         }
-    }
-
-    private static AuditWriteException busy(Path lockFile, Duration timeout) {
-        return AuditWriteException.notWritten("the audit log's lock (" + lockFile + ") stayed busy for "
-                + timeout.toMillis() + " ms, so nothing was written");
     }
 }

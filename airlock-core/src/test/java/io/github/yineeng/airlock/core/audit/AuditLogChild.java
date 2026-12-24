@@ -66,7 +66,7 @@ public final class AuditLogChild {
             }
             case "die-mid-write" -> {
                 int[] writes = {0};
-                AuditLog.Output output = (channel, bytes, position) -> {
+                AuditLog.Disk output = (channel, bytes, position) -> {
                     if (writes[0]++ == 0) {
                         AuditLog.DIRECT.write(channel, bytes, position);
                         return;
