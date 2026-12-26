@@ -1,7 +1,6 @@
 package io.github.yineeng.airlock.proxy;
 
 import io.github.yineeng.airlock.core.approval.ApprovalDesk;
-import io.github.yineeng.airlock.core.audit.AuditEvent;
 import io.github.yineeng.airlock.core.audit.AuditEvent.Approval;
 import io.github.yineeng.airlock.core.audit.AuditEvent.CallDecision;
 import io.github.yineeng.airlock.core.audit.AuditEvent.CallResult;
